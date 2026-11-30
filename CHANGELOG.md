@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.8] — 2026-11-30
+
+### Changed
+
+- Raise the `soothe` floor to `>= 1.3.14` (soothe-nano 2.1.3). Picks up two soothe releases' worth of fixes:
+  - **Clarification races (soothe 1.3.14)**: an answer to an already-resolved (or raced) ask no longer degrades to a goal with an empty original request — goal completion is gated while a clarification is parked, an answered ask clears the park, and an orphaned answer becomes a seeded continuation goal carrying the origin request plus the operator's answers (deterministic `fol_clar_*` id, duplicate submissions dropped).
+  - **Token accounting (soothe 1.3.14)**: the accumulated status-bar total no longer resets to 0 at turn boundaries (turn-end fold commits the authoritative per-goal total learned from StrangeLoop lifecycle events, including on the interrupt path), and TUIs attached to an already-running loop now merge `total_tokens_used` from background event frames. The `stream_resume` RPC is registered in the protocol params registry (previously every client `resume_stream` was rejected with `-32602` and silently fell back to the card-ledger reattach replay).
+  - **Plan UX & follow-on handoff (soothe 1.3.13)**: unified `FollowOn` contract for goal handoff (plan approve → auto handoff, ask answers park a user-confirmed handoff that persists through resume); plan-review preview pins a 12-row readable height; docked clarification cards (plan review / ask_user / tool approval) auto-focus on arrival; plan execution fidelity and cost pass (IG-SLP-016 — refinement projects execute ledger evidence, approved-plan paths surface as path-only references, `TypeError` in an LLM exception chain is fatal, retries seed from persisted JEV verdicts).
+  - **Plan quick-view placement (soothe 1.3.14)**: the Orchestrating panel mounts inside the bottom chrome directly above the thinking row, no longer stacked above the ask-user container.
+
 ## [2.3.7] — 2026-11-29
 
 ### Fixed
