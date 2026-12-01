@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.10] — 2026-12-01
+
+### Changed
+
+- Raise the `soothe` floor to `>= 1.4.2` (soothe-nano 2.1.6). No flowjet code changes. Picks up two soothe releases' worth of changes:
+  - **Traceback condensation (soothe 1.4.2)**: TUI error displays condense embedded tracebacks into a short crash summary (friendly reason line, final exception, deepest frame) instead of flooding the view with the full stack; the full traceback remains in the step event payload for logs.
+  - **os_sandbox network tiers (soothe-nano 2.1.6, RFC-CORE-012)**: the `os_sandbox` backend gains the tiered `network` egress policy (`loopback` / `local_network` / `public` switches, `loopback_ports` narrowing, `unix_sockets` allowlist, boolean shortcuts); the omitted key defaults to public-only on the Seatbelt tier, and the sandboxed shell plane gains outbound internet access where it previously had none.
+
 ## [2.3.9] — 2026-12-01
 
 ### Changed
