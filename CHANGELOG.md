@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.9] — 2026-12-01
+
+### Changed
+
+- Raise the `soothe` floor to `>= 1.4.1` (soothe-nano 2.1.5). No flowjet code changes. Picks up two soothe releases' worth of changes:
+  - **Performance (soothe 1.4.0)**: index-only checkpoint flush with lazy full dumps, single-dump goal boundaries, incremental daemon card-ledger segment folding, session-isolated tool results with retention, batched MemU mapping-cache writes, and a memoized skill index.
+  - **TUI (soothe 1.4.0)**: thinking-row slime duet with variable encounters (shy pass-bys, temporary absences) rendered on a single app-level animation clock.
+  - **Plan-review card UI (soothe 1.4.1)**: the saved-path footer folds into the decision header (`Plan review: (saved to <path>)`), the plan preview doubles its display height, and the redundant "Action for this plan…" prompt line is gone.
+  - **Cancellation classification (soothe 1.4.1)**: deterministic stream aborts are no longer mislabeled as user cancels or retried pointlessly — `soothe.runner.cancel_cause` walks the exception context chain, goals are marked `stream_aborted`, and the daemon surfaces the root cause instead of burning its unexpected-cancel retry.
+
 ## [2.3.8] — 2026-11-30
 
 ### Changed

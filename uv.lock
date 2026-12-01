@@ -1069,7 +1069,7 @@ wheels = [
 
 [[package]]
 name = "flowjet"
-version = "2.3.8"
+version = "2.3.9"
 source = { editable = "." }
 dependencies = [
     { name = "rich" },
@@ -1118,7 +1118,7 @@ requires-dist = [
     { name = "rich", specifier = ">=13.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12.0" },
     { name = "s3fs", marker = "extra == 'server'", specifier = ">=2024.6" },
-    { name = "soothe", specifier = ">=1.3.14,<2.0.0" },
+    { name = "soothe", specifier = ">=1.4.1,<2.0.0" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.32.0" },
 ]
@@ -4211,7 +4211,7 @@ wheels = [
 
 [[package]]
 name = "soothe"
-version = "1.3.14"
+version = "1.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiosqlite" },
@@ -4233,9 +4233,9 @@ dependencies = [
     { name = "soothe-nano" },
     { name = "watchdog" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ed/f5/4d5423ce1333d20f693b4aaf8fcafdf2b1cdd9b32c5fd94de229ca188e58/soothe-1.3.14.tar.gz", hash = "sha256:adf2dd80e0bf0acbe403a547f015f0ef292e62299abf4b45745550ba785cc849", size = 703363, upload-time = "2026-11-30T09:09:31.775Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/00/d0/5ae13f96001ced0e95efafa8707d3e9028f83a5836db9bb426a055a3631f/soothe-1.4.1.tar.gz", hash = "sha256:126dee94c316f8a9ad2e2d8fd401aa298e11d62a4f12b0594caaadd4fd766040", size = 710991, upload-time = "2026-12-01T06:51:54.373Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7d/50/e439d9ea063146f84aa5479561389033e09106ec3a3928ae6f64aa15af7f/soothe-1.3.14-py3-none-any.whl", hash = "sha256:0f5b9cdc83b750de0744169f02a108d92c44e17a324f104e34360cee63fd6bea", size = 889667, upload-time = "2026-11-30T09:09:30.227Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/a5/4b461e531c7297b6caf94c89623c02401c0709e4f463215713bca9f0cb79/soothe-1.4.1-py3-none-any.whl", hash = "sha256:683fda713d673b1358d8eb2966bdf96e7e7e146a8ddce7185e3be24c63077766", size = 898636, upload-time = "2026-12-01T06:51:52.282Z" },
 ]
 
 [[package]]
@@ -4257,7 +4257,7 @@ wheels = [
 
 [[package]]
 name = "soothe-nano"
-version = "2.1.3"
+version = "2.1.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -4298,9 +4298,9 @@ dependencies = [
     { name = "tiktoken" },
     { name = "wcmatch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ba/34/32251f324f066721dc77201083b5a8cb921f122c3a33dfe31c279f338cfe/soothe_nano-2.1.3.tar.gz", hash = "sha256:fdb784729b7f6f6d3b1b17dfa51d146bc84894d582fd4ed8c8dbb953511b6d51", size = 1386698, upload-time = "2026-11-30T06:07:06.675Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a9/c2/2ed4d95ab386222d47d105b4bf23901d4487bfb294d3e1eeaf0fdb55357c/soothe_nano-2.1.5.tar.gz", hash = "sha256:e3956a09a009e44b8bb1a31f2a1670769014d6e25e604e488cc8d9163a076f5d", size = 1388987, upload-time = "2026-12-01T06:20:43.434Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e5/3c/776d93ae38f556a414026829a6c076727e1d49f87c256d751923604e7070/soothe_nano-2.1.3-py3-none-any.whl", hash = "sha256:9f018bb45caa3ed67b73f46bde0913ce1a62ce49602a2af1f8c0a04f3a789575", size = 1650304, upload-time = "2026-11-30T06:07:04.595Z" },
+    { url = "https://files.pythonhosted.org/packages/22/73/c9176c055509427a6f7b6e177169eefefac241d0f1d3e16c94d908e77221/soothe_nano-2.1.5-py3-none-any.whl", hash = "sha256:fc1fc16244e62c2f5ab84fa5b0e9dcb7d9b85639cafde2e8f95a7a9377968a63", size = 1652366, upload-time = "2026-12-01T06:20:41.925Z" },
 ]
 
 [[package]]
