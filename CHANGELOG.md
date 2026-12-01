@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.11] — 2026-12-01
+
+### Changed
+
+- Raise the `soothe` floor to `>= 1.4.3` (soothe-nano 2.1.8). No flowjet code changes. Picks up the soothe-nano dead-key fix: `sandbox.backend.os_sandbox.network` no longer raises a validation error when `sandbox.enabled: false` — operators can keep a fully-configured backend in place and toggle only `enabled`.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.3.10...v2.3.11
+
 ## [2.3.10] — 2026-12-01
 
 ### Changed
