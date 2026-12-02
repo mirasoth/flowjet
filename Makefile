@@ -1,5 +1,7 @@
 # Makefile for flowjet (FlowJet) — unified agent CLI + server
-UV_RUN ?= uv run
+# A stale VIRTUAL_ENV (e.g. from another checkout) makes `uv run` warn and
+# ignore it; clear it so uv consistently uses this project's .venv.
+UV_RUN ?= env -u VIRTUAL_ENV uv run
 UV_INDEX_URL ?= https://pypi.org/simple
 HOST ?= 0.0.0.0
 PORT ?= 8618
@@ -70,7 +72,7 @@ help:
 	@echo "Options (override with VAR=value):"
 	@echo "  HOST                 - Server bind address (default: 0.0.0.0)"
 	@echo "  PORT                 - Server port (default: 8618)"
-	@echo "  UV_RUN               - Python runner (default: uv run)"
+	@echo "  UV_RUN               - Python runner (default: env -u VIRTUAL_ENV uv run)"
 	@echo "  HELM_CHART           - Chart path (default: deploy/helm/flowjet)"
 	@echo "  HELM_RELEASE         - Release name (default: flowjet)"
 	@echo "  HELM_NAMESPACE       - Namespace (default: flowjet)"

@@ -18,6 +18,8 @@ spec:
         {{- include "flowjet.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: pgvector
     spec:
+      securityContext:
+        {{- toYaml .Values.postgres.securityContext | nindent 8 }}
       containers:
         - name: postgres
           image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
@@ -27,6 +29,9 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ include "flowjet.secretName" . }}
+          env:
+            - name: PGDATA
+              value: {{ .Values.postgres.pgdata | quote }}
           ports:
             - name: pg
               containerPort: {{ .Values.postgres.service.port }}

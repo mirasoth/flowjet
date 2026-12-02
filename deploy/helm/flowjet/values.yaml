@@ -17,6 +17,7 @@ postgres:
     repository: registry.cn-hangzhou.aliyuncs.com/lacogito/pgvector
     tag: pg17
   command:
+    - docker-entrypoint.sh
     - postgres
     - -c
     - max_connections=200
@@ -24,12 +25,19 @@ postgres:
     - shared_buffers=256MB
     - -c
     - work_mem=64MB
+  # local-path PVCs are root-owned; initdb needs a subdir it can own.
+  pgdata: /var/lib/postgresql/data/pgdata
   service:
     type: ClusterIP
     port: 5432
   persistence:
     size: 20Gi
     storageClass: ""
+  # Postgres refuses to start as root; the image ships uid/gid 999.
+  securityContext:
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
   shmSize: 256Mi
   resources:
     requests:
