@@ -67,3 +67,23 @@ def test_generic_mapping_still_collapses_unknown_events() -> None:
     progress = map_custom({"type": "soothe.internal.other.thing"})
     assert progress is not None
     assert progress.message == "thing"
+
+
+def test_llm_call_boundary_is_not_a_progress_event() -> None:
+    # A reasoning line break is a pure control signal. Rendering it as a
+    # Progress produces the text "boundary", which an ACP host can mistake for
+    # the assistant reply when a turn ends without a message chunk.
+    assert map_custom({"type": "soothe.cognition.llm.call.boundary"}) is None
+
+
+def test_llm_call_boundary_with_payload_is_not_a_progress_event() -> None:
+    assert (
+        map_custom(
+            {
+                "type": "soothe.cognition.llm.call.boundary",
+                "step": 2,
+                "iteration": 3,
+            }
+        )
+        is None
+    )

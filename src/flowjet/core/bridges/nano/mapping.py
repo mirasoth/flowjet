@@ -52,6 +52,10 @@ _SKIP_CUSTOM_TYPES = frozenset(
         "soothe.protocol.message.received",
         "soothe.internal.policy.checked",
         "soothe.internal.plugin.health_checked",
+        # Reasoning line break emitted before every LLM call. It carries no
+        # user-facing text; map_custom would otherwise turn the last name
+        # segment ("boundary") into a Progress/AgentThoughtChunk.
+        "soothe.cognition.llm.call.boundary",
     }
 )
 
