@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] — 2026-12-02
+
 ### Changed
 
 - Replace the Docker Compose deployment under `deploy/` with a Helm chart at `deploy/helm/flowjet` (pgvector StatefulSet + flowjet-server Deployment, ConfigMap-mounted nano profile, Secret-supplied credentials, PVC state). Added `make helm-lint` / `helm-template` / `helm-up` / `helm-down`; `deploy/nano.yml` is now the single shipped nano profile — `make helm-up` injects it via ConfigMap and both Dockerfiles bake it at `/flowjet/config/nano.yml`.
@@ -18,10 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Forward the validated `security.sandbox.network` policy to `create_sandbox_backend(..., network=...)` in the pooled server sandbox path. Previously the policy was parsed only for log summaries, so server-side tools silently fell back to tier-default network posture; invalid class names and disabled-sandbox `network` blocks now also fail at config load instead of on the first turn.
+- Run the Helm chart's pgvector sidecar as uid/gid 999 and initialize it under a writable `PGDATA` subdirectory, preserving the image entrypoint. The sidecar previously crashed at startup (root execution refused, then `initdb` permission errors on local-path PVCs).
+- Clear a stale `VIRTUAL_ENV` in Makefile recipes so `uv run` consistently resolves this project's `.venv` instead of warning and ignoring the caller's environment.
 
 ### Removed
 
 - Removed the `config/` directory and its nano examples (`nano.yml`, `nano-os-sandbox.yml`, `nano-local.yml`, `nano-cvm-001.yml`, `nano-arcbox-sandbox.yml`). `deploy/nano.yml` (sandbox-enabled, SQLite) is the sole profile used by both Docker images and Helm.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.3.11...v2.4.0
 
 ## [2.3.11] — 2026-12-01
 
