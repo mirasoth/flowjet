@@ -45,7 +45,8 @@ LABEL org.opencontainers.image.title="FlowJet Server" \
     org.opencontainers.image.description="OpenAI-compatible HTTP service over soothe-nano" \
     org.opencontainers.image.source="https://github.com/mirasoth/flowjet-server"
 
-ENV FLOWJET_HOME=/flowjet \
+ENV SOOTHE_HOME=/agent \
+    FLOWJET_HOME=/agent \
     FLOWJET_HOST=0.0.0.0 \
     FLOWJET_PORT=8618
 
@@ -59,7 +60,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     UV_PROJECT_ENVIRONMENT=/app/.venv uv sync --no-dev --frozen --no-editable --extra server
 
 # Default nano config, read by the service from $FLOWJET_HOME/config/nano.yml.
-COPY deploy/nano.yml /flowjet/config/nano.yml
+COPY deploy/nano.yml /agent/config/nano.yml
 
 # Bake reference skills into the flowjet user's ~/.agents/skills (the flowjet
 # user's $HOME, scanned by soothe-nano's SkillRoots).
@@ -68,8 +69,10 @@ COPY --from=skills --chown=flowjet:flowjet \
 COPY --from=skills --chown=flowjet:flowjet \
     /tmp/oh-my-research/skills/oh-my-research /home/flowjet/.agents/skills/oh-my-research
 
+RUN chown -R flowjet:flowjet /agent
+
 USER flowjet
-WORKDIR /flowjet
+WORKDIR /agent
 
 EXPOSE 8618/tcp
 

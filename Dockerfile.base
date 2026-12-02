@@ -27,7 +27,7 @@ FROM ${PYTHON_BASE} AS deps
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     UV_COMPILE_BYTECODE=1 \
-    SOOTHE_HOME=/flowjet
+    SOOTHE_HOME=/agent
 
 RUN sed -i 's|http://deb.debian.org|http://mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
@@ -58,7 +58,7 @@ LABEL org.opencontainers.image.title="FlowJet Server Base" \
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    SOOTHE_HOME=/flowjet
+    SOOTHE_HOME=/agent
 
 COPY --from=deps /usr/local/bin/uv /usr/local/bin/uv
 COPY --from=deps /app/.venv /app/.venv
@@ -85,5 +85,5 @@ RUN sed -i 's|http://deb.debian.org|http://mirrors.aliyun.com|g' /etc/apt/source
 # Stay root here — the app Dockerfile runs uv sync to add flowjet itself
 # (needs write access to /app/.venv) before switching to the flowjet user.
 RUN useradd --create-home --system flowjet \
-    && mkdir -p /flowjet \
-    && chown -R flowjet:flowjet /flowjet
+    && mkdir -p /agent \
+    && chown -R flowjet:flowjet /agent

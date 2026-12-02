@@ -29,6 +29,10 @@ spec:
               value: {{ .Values.flowjet.host | quote }}
             - name: FLOWJET_PORT
               value: {{ .Values.flowjet.port | quote }}
+            - name: FLOWJET_HOME
+              value: "/agent"
+            - name: SOOTHE_HOME
+              value: "/agent"
             - name: DASHSCOPE_BASE_URL
               value: {{ .Values.flowjet.dashscopeBaseUrl | quote }}
             - name: FLOWJET_PG_DSN
@@ -44,9 +48,9 @@ spec:
               containerPort: {{ .Values.flowjet.port }}
           volumeMounts:
             - name: data
-              mountPath: /flowjet
+              mountPath: /agent
             - name: config
-              mountPath: /flowjet/config/nano.yml
+              mountPath: /agent/config/nano.yml
               subPath: nano.yml
               readOnly: true
           livenessProbe:

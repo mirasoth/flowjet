@@ -54,7 +54,7 @@ flowjet:
   image:
     repository: registry.cn-hangzhou.aliyuncs.com/lacogito/flowjet-server
     tag: v2.3.11
-  # Nano profile mounted at /flowjet/config/nano.yml. Empty is a render error;
+  # Nano profile mounted at /agent/config/nano.yml. Empty is a render error;
   # Makefile default: deploy/nano.yml (HELM_NANO_CONFIG to override).
   config:
     nanoYml: ""

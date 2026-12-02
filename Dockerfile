@@ -56,7 +56,7 @@ ARG LOCAL_WHEELS=0
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     UV_COMPILE_BYTECODE=1 \
-    SOOTHE_HOME=/flowjet
+    SOOTHE_HOME=/agent
 
 RUN sed -i 's|http://deb.debian.org|http://mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
@@ -101,8 +101,8 @@ LABEL org.opencontainers.image.title="FlowJet Server" \
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    SOOTHE_HOME=/flowjet \
-    FLOWJET_HOME=/flowjet \
+    SOOTHE_HOME=/agent \
+    FLOWJET_HOME=/agent \
     FLOWJET_HOST=0.0.0.0 \
     FLOWJET_PORT=8618
 
@@ -112,8 +112,8 @@ COPY --from=deps /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:${PATH}"
 
 # Default nano config, read by the service from $FLOWJET_HOME/config/nano.yml.
-RUN mkdir -p /flowjet/config
-COPY deploy/nano.yml /flowjet/config/nano.yml
+RUN mkdir -p /agent/config
+COPY deploy/nano.yml /agent/config/nano.yml
 
 # Headless browser for tarzi WebDriver mode — wizsearch's duckduckgo/bing
 # scrape engines and JS-heavy crawl targets need it (Tavily API does not).
@@ -133,7 +133,7 @@ RUN sed -i 's|http://deb.debian.org|http://mirrors.aliyun.com|g' /etc/apt/source
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --system flowjet \
-    && chown -R flowjet:flowjet /flowjet
+    && chown -R flowjet:flowjet /agent
 
 # Bake reference skills into the flowjet user's ~/.agents/skills (the flowjet
 # user's $HOME, scanned by soothe-nano's SkillRoots).
@@ -143,7 +143,7 @@ COPY --from=skills --chown=flowjet:flowjet \
     /tmp/oh-my-research/skills/oh-my-research /home/flowjet/.agents/skills/oh-my-research
 
 USER flowjet
-WORKDIR /flowjet
+WORKDIR /agent
 
 EXPOSE 8618/tcp
 
