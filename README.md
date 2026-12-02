@@ -17,6 +17,12 @@
 
 Built on [soothe-nano](https://github.com/mirasoth/soothe-nano): tools, skills, MCP and subagents, with conversations saved locally so you can pick up where you left off.
 
+## Architecture
+
+![FlowJet architecture](docs/assets/architecture.png)
+
+The CLI and the server are two thin surfaces over one shared core runtime (`flowjet.core`): every session resolves to an isolated workspace, tool calls can run inside a sandbox (OS sandbox or microVM), and the agent loop is delegated to soothe (host middleware over soothe-nano) or straight to soothe-nano, which routes to any OpenAI-compatible LLM. Conversations persist locally in SQLite, or in PostgreSQL for server deployments that must survive restarts.
+
 ---
 
 ## CLI
