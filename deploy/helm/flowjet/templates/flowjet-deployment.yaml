@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "flowjet.fullname" . }}-server
+  labels:
+    {{- include "flowjet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: {{ .Values.flowjet.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "flowjet.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        {{- include "flowjet.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: server
+    spec:
+      containers:
+        - name: flowjet-server
+          image: "{{ .Values.flowjet.image.repository }}:{{ .Values.flowjet.image.tag }}"
+          imagePullPolicy: {{ include "flowjet.imagePullPolicy" . }}
+          envFrom:
+            - secretRef:
+                name: {{ include "flowjet.secretName" . }}
+          env:
+            - name: FLOWJET_HOST
+              value: {{ .Values.flowjet.host | quote }}
+            - name: FLOWJET_PORT
+              value: {{ .Values.flowjet.port | quote }}
+            - name: DASHSCOPE_BASE_URL
+              value: {{ .Values.flowjet.dashscopeBaseUrl | quote }}
+            - name: FLOWJET_PG_DSN
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@{{ include "flowjet.fullname" . }}-pgvector:{{ .Values.postgres.service.port }}"
+            - name: FLOWJET_PG_VECTORS_DSN
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@{{ include "flowjet.fullname" . }}-pgvector:{{ .Values.postgres.service.port }}/flowjet_vectors"
+            {{- with .Values.flowjet.clarificationFormat }}
+            - name: FLOWJET_CLARIFICATION_FORMAT
+              value: {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.flowjet.port }}
+          volumeMounts:
+            - name: data
+              mountPath: /flowjet
+            - name: config
+              mountPath: /flowjet/config/nano.yml
+              subPath: nano.yml
+              readOnly: true
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 60
+            timeoutSeconds: 10
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 12
+          resources:
+            {{- toYaml .Values.flowjet.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.flowjet.securityContext | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "flowjet.fullname" . }}-server-data
+        - name: config
+          configMap:
+            name: {{ include "flowjet.fullname" . }}-config

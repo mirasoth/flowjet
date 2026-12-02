@@ -113,7 +113,7 @@ ENV PATH="/app/.venv/bin:${PATH}"
 
 # Default nano config, read by the service from $FLOWJET_HOME/config/nano.yml.
 RUN mkdir -p /flowjet/config
-COPY config/nano.yml /flowjet/config/nano.yml
+COPY deploy/nano.yml /flowjet/config/nano.yml
 
 # Headless browser for tarzi WebDriver mode — wizsearch's duckduckgo/bing
 # scrape engines and JS-heavy crawl targets need it (Tavily API does not).

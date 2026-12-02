@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Replace the Docker Compose deployment under `deploy/` with a Helm chart at `deploy/helm/flowjet` (pgvector StatefulSet + flowjet-server Deployment, ConfigMap-mounted nano profile, Secret-supplied credentials, PVC state). Added `make helm-lint` / `helm-template` / `helm-up` / `helm-down`; `deploy/nano.yml` is now the single shipped nano profile — `make helm-up` injects it via ConfigMap and both Dockerfiles bake it at `/flowjet/config/nano.yml`.
+- Raise the `soothe` floor to `>= 1.4.4` (soothe-nano 2.1.9) and migrate the server-owned sandbox config root from `sandbox:` to `security.sandbox`. Legacy backend `network`/`egress`, boolean `network`, and top-level `sandbox:` are load-time errors pointing at `security.sandbox.network.classes`.
+
+### Fixed
+
+- Forward the validated `security.sandbox.network` policy to `create_sandbox_backend(..., network=...)` in the pooled server sandbox path. Previously the policy was parsed only for log summaries, so server-side tools silently fell back to tier-default network posture; invalid class names and disabled-sandbox `network` blocks now also fail at config load instead of on the first turn.
+
+### Removed
+
+- Removed the `config/` directory and its nano examples (`nano.yml`, `nano-os-sandbox.yml`, `nano-local.yml`, `nano-cvm-001.yml`, `nano-arcbox-sandbox.yml`). `deploy/nano.yml` (sandbox-enabled, SQLite) is the sole profile used by both Docker images and Helm.
+
 ## [2.3.11] — 2026-12-01
 
 ### Changed

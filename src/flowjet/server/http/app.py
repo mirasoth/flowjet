@@ -53,12 +53,12 @@ def build_backend(settings: Settings) -> RuntimeBackend:
 def build_sandbox_manager(
     settings: Settings,
 ) -> ToolSandboxManager | None:
-    """Build the tool-sandbox manager from the nano.yml ``sandbox:`` section.
+    """Build the tool-sandbox manager from nano.yml ``security.sandbox``.
 
     Returns ``None`` when the sandbox is disabled — behavior is then identical
     to a host-side tools deployment. ``sandbox_mode=off`` (the default)
     disables the sandbox; ``sandbox_mode=auto`` enables the os_sandbox backend
-    when no explicit ``sandbox:`` section is present in the nano.yml.
+    when no explicit ``security.sandbox`` section is present in the nano.yml.
     """
     return ServerRuntimeBuilder.sandbox_manager(
         settings.nano_config, sandbox_mode=settings.sandbox_mode

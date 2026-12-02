@@ -1,0 +1,12 @@
+{{- if not .Values.flowjet.config.nanoYml }}
+{{- fail "flowjet.config.nanoYml is required; pass --set-file flowjet.config.nanoYml=deploy/nano.yml (or use make helm-up)" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "flowjet.fullname" . }}-config
+  labels:
+    {{- include "flowjet.labels" . | nindent 4 }}
+data:
+  nano.yml: |
+{{ .Values.flowjet.config.nanoYml | indent 4 }}

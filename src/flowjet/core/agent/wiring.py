@@ -37,7 +37,7 @@ class ServerRuntimeBuilder:
     constructed and injected — enabling fsspec workspace sync. Otherwise the
     default local-only :class:`WorkspaceResolver` is used.
 
-    When the nano.yml enables the ``sandbox:`` section, tool calls run in a
+    When the nano.yml enables the ``security.sandbox`` section, tool calls run in a
     per-workspace sandbox: a
     :class:`~flowjet.core.sandbox.arbox.ToolSandboxManager` stages the
     workspace host↔guest and the adapters bind soothe-nano's sandbox backend
@@ -95,10 +95,10 @@ class ServerRuntimeBuilder:
     def sandbox_manager(
         cls, config_path: str | None, *, sandbox_mode: str = "off"
     ) -> ToolSandboxManager | None:
-        """Build the tool-sandbox manager from the nano.yml ``sandbox:`` section.
+        """Build the tool-sandbox manager from nano.yml ``security.sandbox``.
 
         Resolution order:
-        1. An explicit ``sandbox:`` section in the nano.yml always wins
+        1. An explicit ``security.sandbox`` section in nano.yml always wins
            (operator's choice — arcbox, os_sandbox, or disabled).
         2. ``sandbox_mode`` setting: ``"auto"`` or ``"os_sandbox"`` enables the
            os_sandbox backend with production defaults when no explicit section

@@ -23,7 +23,7 @@ create_nano_agent_instance = create_server_agent_instance
 class NanoAgentAdapter(AgentAdapterBase):
     """AgentAdapter wrapping DualModeCoreAgent (one instance per pool worker).
 
-    With a ``sandbox_manager`` (nano.yml ``sandbox:`` section), tool calls run
+    With a ``sandbox_manager`` (nano.yml ``security.sandbox`` section), tool calls run
     in a per-workspace sandbox: the agent is bound to the workspace's
     sandbox at build time and rebuilt when the worker switches workspaces.
     """

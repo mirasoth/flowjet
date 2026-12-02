@@ -296,7 +296,7 @@ class IsolatingBackendBuilder:
     ) -> IsolatingRuntimeBackend:
         """Construct the pool-backed backend with a per-worker adapter factory.
 
-        ``sandbox_manager`` (nano.yml ``sandbox:`` section) runs tool calls in
+        ``sandbox_manager`` (nano.yml ``security.sandbox`` section) runs tool calls in
         a per-workspace ArcBox microVM via soothe-nano's sandbox backend.
         ``checkpointer_policy`` ("auto" from the server wiring, "off" by
         default) makes each worker's adapter open the shared thread-state

@@ -1,64 +1,37 @@
 # Design Draft: Linux os_sandbox Egress Relay (Sidecar)
 
 - **Kind**: Design draft (BRAINSTORM output — not an RFC yet)
-- **Status**: Draft
+- **Status**: Draft — updated 2026-12-02 to the RFC-CORE-013 contract shipped in soothe-nano 2.1.9 (RFC-CORE-012 is archived)
 - **Created**: 2026-12-02
 - **Target repo**: `flowjet` (this file lives in `flowjet/.platonic/drafts/`)
-- **Related**: [RFC-005](../../specs/RFC-005-arcbox-tool-sandbox.md) (sandbox placement context only); soothe-nano RFC-CORE-012 (`os_sandbox.network` tiers) and its reserved follow-up "egress relay" RFC
-- **Decision recorded**: relay runs as a **sidecar container in the same pod**, exposed to the sandbox over a Unix domain socket (UDS); flowjet only injects the client-side configuration and never makes policy decisions.
+- **Related**: [RFC-005](../../specs/RFC-005-arcbox-tool-sandbox.md) (sandbox placement context only); soothe-nano RFC-CORE-013 (`security.sandbox.network` tiers + relay enforcement)
+- **Decision recorded**: relay runs as a **sidecar container in the same pod**, exposed to the sandbox over a Unix domain socket (UDS); soothe-nano owns policy evaluation and client-side env binding, flowjet only passes the operator config through and hosts the sidecar.
 
 ---
 
 ## 1. Problem
 
-`os_sandbox` on Linux currently has two tiers, and neither expresses the
-operator policy **public egress allowed, loopback and local network denied**:
+Linux tiers cannot express **public egress allowed, loopback and local network denied** with kernel primitives alone: bwrap's `--unshare-net` gives a loopback-only netns (no egress path), while the Landlock fallback shares the host stack (unrestricted, including private ranges). RFC-CORE-012 explicitly left user-mode relaying as a follow-up non-goal.
 
-| Tier | Structural network | Explicit `network` |
-|---|---|---|
-| bwrap + seccomp | `--unshare-net` → loopback-only netns (no egress path) | rejected with `OsSandboxConfigError` |
-| Landlock | no network boundary (shares host stack) | rejected with `OsSandboxConfigError` |
+soothe-nano 2.1.9 (flowjet floor `soothe>=1.4.4`) closed the **contract** gap: `security.sandbox.network` now carries `classes: {loopback, lan, public, metadata, multicast}` and `enforcement: {mode: relay, relay: {socket, shim, fail_closed}}`, and nano binds the UDS/shim plus the client env (`FLOWJET_EGRESS_RELAY_SOCKET`, `FLOWJET_EGRESS_RELAY_MODE`, `LD_PRELOAD`) into bwrap. What is still missing at the deployment layer is the **relay process itself**: the flowspace chart runs no sidecar and writes no `security.sandbox.network`, so sandboxed tools either have no public access (bwrap tier default) or unrestricted access (Landlock fallback).
 
-soothe-nano 2.1.8 encodes this in `_resolve_network_policy` and documents it as
-a non-goal of RFC-CORE-012: user-mode networking has no in-kernel target
-filter, and veth + host nftables needs `CAP_NET_ADMIN`. The `domains` field is
-reserved for a follow-up relay RFC.
-
-Practical consequence in the `flowspace` deployment: the flowjet pod runs
-`flowjet-server:2.3.11` with `soothe-nano 2.1.8`, `os_sandbox` enabled,
-`linux_tier: auto`, `allow_degraded: true`, and **no `network` key** — the
-generator strips it for Linux. Sandboxed tools therefore either have no public
-access (bwrap) or have unrestricted access including loopback/private networks
-(Landlock fallback). Neither meets the target posture.
-
-This design closes that gap **without privileged pods** and without weakening
-the unprivileged-netns property that makes bwrap the full tier.
+This design closes that gap **without privileged pods** and without weakening the unprivileged-netns property that makes bwrap the full tier.
 
 ## 2. Goals
 
-1. Enforce `network: {loopback: false, local_network: false, public: true}` for
-   sandboxed tool calls on Linux, with the same semantics operators already
-   configure for macOS Seatbelt.
-2. Keep the enforcement **fail-closed**: no path from a sandbox to the public
-   network that bypasses policy evaluation.
-3. Keep trust boundaries small: the policy engine runs in a separate sidecar
-   process; flowjet and the agent loop never see or enforce network policy.
-4. Preserve honest posture reporting — the sandbox must report *how* a policy
-   is enforced, not merely that one was requested.
-5. Make the RFC-CORE-012 `domains` reserved field meaningful (hostname
-   allowlisting) in relay mode.
+1. Enforce `classes: {loopback: deny, lan: deny, public: allow}` for sandboxed tool calls on Linux, with the same operator-facing semantics already used on macOS Seatbelt.
+2. Keep enforcement **fail-closed**: no path from a sandbox to the public network that bypasses policy evaluation.
+3. Keep trust boundaries small: the policy engine runs in a separate sidecar; flowjet and the agent loop make no policy decisions.
+4. Preserve honest posture reporting — nano reports *how* a policy is enforced (`network_posture.enforced_by="relay"`), not merely that one was requested.
+5. Make `network.domains` meaningful (hostname allowlisting) in relay mode.
 
 ## 3. Non-goals
 
 - Changing the macOS Seatbelt tier (already enforces the target policy).
-- ArcBox backend network semantics (separate boolean `network` model).
+- ArcBox backend network semantics (NIC derived from the negotiated plan).
 - Inbound network policy, multicast/group addresses, and per-user quotas.
-- Implementing the soothe-nano side of the contract inside this repo. This
-  draft specifies the **interface flowjet consumes**; the backend change
-  (`network` accepted on bwrap in relay mode, UDS bind, posture value) lands in
-  soothe-nano's relay RFC.
-- Making raw-socket or statically linked binaries proxy-aware. Such tools fail
-  closed instead of bypassing the relay.
+- Re-implementing the relay contract in flowjet. `NetworkPolicyConfig`, env injection and posture live in soothe-nano 2.1.9; flowjet forwards the config and supplies the sidecar only.
+- Making raw-socket or statically linked binaries proxy-aware. Such tools fail closed instead of bypassing the relay.
 
 ## 4. Architecture
 
@@ -68,10 +41,10 @@ the unprivileged-netns property that makes bwrap the full tier.
 │  flowjet container                     egress-relay sidecar       │
 │  ┌──────────────────────┐             ┌───────────────────────┐   │
 │  │ SandboxSettingsLoader│             │ policy engine         │   │
-│  │  reads network{}     │             │  resolve → classify   │   │
-│  │  injects client env  │             │  → allow/deny → dial  │   │
+│  │  validates + forwards│             │  resolve → classify   │   │
+│  │  network{} to nano   │             │  → allow/deny → dial  │   │
 │  └─────────┬────────────┘             └──────────┬────────────┘   │
-│            │ spawn bwrap                          │ listen        │
+│            │ create_sandbox_backend(network=…)     │ listen       │
 │  ┌─────────▼────────────────────┐                 │               │
 │  │ bwrap netns (loopback only)  │                 │               │
 │  │  tool → LD_PRELOAD shim ─────┼── UDS ──────────┘               │
@@ -91,7 +64,7 @@ the unprivileged-netns property that makes bwrap the full tier.
   `emptyDir` volume shared with the flowjet container. No TCP listener, no
   loopback dependency — the sandbox netns cannot route to pod localhost.
 - Protocol: length-prefixed frames carrying `{op: health|resolve|connect, host,
-  port, session_id}`. `health` is used by flowjet's creation-time UDS probe;
+  port, session_id}`. `health` is used by nano's creation-time UDS probe;
   an allowed `connect` is followed by raw byte streaming. The shim never sends
   the resolved IP as authoritative; the relay resolves and pins it.
 - Policy engine checks, in order:
@@ -111,32 +84,39 @@ the unprivileged-netns property that makes bwrap the full tier.
 
 ### 4.2 Component: flowjet config adapter
 
-- `SandboxSettingsLoader` already passes `sandbox.backend` verbatim to
-  soothe-nano's factory; it gains read-only accessors for the `network` mapping
-  used to validate the relay mode and to build the injection payload.
-- New config surface (all under `sandbox.backend.os_sandbox`):
+- `SandboxSettingsLoader` reads `security.sandbox` (top-level `sandbox:` and
+  backend `network`/`egress` are load-time errors), validates the policy shape
+  against nano's `NetworkPolicyConfig`, keeps it in `ToolSandboxSettings`, and
+  **passes it to `create_sandbox_backend(backend_cfg, network=…)`**. It does not
+  interpret classes, relay settings or env bindings — nano owns all of that.
+- Current config surface (RFC-CORE-013, under `security.sandbox`):
 
 ```yaml
-network:
-  loopback: false
-  local_network: false
-  public: true
-  domains: null          # or ["api.example.com", "*.pypi.org"]
-  relay:
-    socket: /var/run/flowjet-egress/relay.sock
+security:
+  sandbox:
+    enabled: true
+    backend: {type: os_sandbox, os_sandbox: {linux_tier: bwrap}}
+    network:
+      classes: {loopback: deny, lan: deny, public: allow}
+      domains: null          # or ["api.example.com", "*.pypi.org"]
+      enforcement:
+        mode: relay
+        relay:
+          socket: /var/run/flowjet-egress/relay.sock
+          shim: /usr/lib/flowjet/libegressrelay.so
+          fail_closed: true
 ```
 
-- Validation rules (fail loud at config load or sandbox creation):
-  - `network` present on bwrap requires `network.relay.socket` and a reachable
-    UDS; otherwise `OsSandboxConfigError`.
-  - `loopback` or `local_network` true in relay mode is rejected — the relay
-    exists specifically to keep those off.
-  - `relay` present with `network` omitted is a dead key and is rejected.
-- Injection into the sandbox environment:
-  - `FLOWJET_EGRESS_RELAY_SOCKET=<socket path>`
-  - `LD_PRELOAD=/usr/lib/flowjet/libegressrelay.so` (shim shipped in the image,
-    bind-mounted read-only by soothe-nano alongside the UDS)
-  - `FLOWJET_EGRESS_RELAY_MODE=enforce`
+- Validation rules (flowjet fails loud at load; nano fails loud at negotiation):
+  - `network` is an object with `classes`; boolean shortcuts and the old
+    `local_network` class name are rejected (`local_network` → `lan`).
+  - `network` on a disabled sandbox is a dead key and is rejected.
+  - `enforcement.mode: relay` requires `relay.socket`; nano probes the UDS when
+    the backend is created and refuses the sandbox when it is absent.
+  - `enforcement` without a written `network` block is a dead key (nano).
+- Injection into the sandbox environment is **nano's job**, derived from
+  `enforcement.relay`: `FLOWJET_EGRESS_RELAY_SOCKET`,
+  `FLOWJET_EGRESS_RELAY_MODE=enforce`, `LD_PRELOAD=<relay.shim>`.
 - flowjet does **not** implement policy, resolve names, or keep a fallback
   direct socket path.
 
@@ -152,23 +132,25 @@ network:
 - Tools that bypass libc (static binaries, hand-rolled syscalls, raw sockets)
   have no route out of the netns and therefore fail closed.
 
-### 4.4 soothe-nano contract (external prerequisite)
+### 4.4 soothe-nano contract (already shipped in 2.1.9)
 
-To be delivered in soothe-nano's relay RFC:
-
-- Accept an explicit `network` object on the bwrap tier **only** when relay
-  mode is declared; keep loud refusal for the mode-less explicit case.
-- Bind the relay UDS and the shim library into the bwrap mount namespace;
-  retain `--unshare-net` (no direct egress path).
-- Report `network_posture`: `enforced_by="relay"`, `loopback=false`,
-  `local_network=false`, `public=true`, plus a limitation note that private
-  range denial depends on the relay policy engine rather than kernel filters.
+- `NetworkPolicyConfig` accepts explicit `classes` plus `enforcement.mode:
+  relay` on the bwrap tier; mode-less explicit network is still refused for
+  tiers that cannot enforce it.
+- Nano binds the relay UDS and shim into the bwrap mount namespace, retaining
+  `--unshare-net` (no direct egress path), and injects the client env from
+  `enforcement.relay`.
+- `network_posture` reports `enforced_by="relay"`, `loopback=deny`,
+  `lan=deny`, `public=allow`, plus the limitation that private-range denial
+  depends on the relay policy engine rather than kernel filters.
 
 ## 5. Data flow
 
 1. Agent tool call (`shell`, `run_python`) triggers sandbox creation with the
-   resolved `backend` config.
-2. flowjet validates relay config, binds env into the sandbox, spawns bwrap.
+   resolved `backend` config and the validated `network` policy forwarded by
+   flowjet's manager.
+2. Nano negotiates the policy with the bwrap tier, healthchecks the UDS and
+   binds env/shim; flowjet does not touch the sandbox environment.
 3. Tool calls `curl https://example.com` → shim hooks `getaddrinfo` →
    placeholder IP + hostname recorded → `connect` → UDS frame to relay.
 4. Relay checks `domains`, resolves, classifies, pins the IP, dials, streams.
@@ -181,12 +163,12 @@ To be delivered in soothe-nano's relay RFC:
 
 | Failure | Behavior |
 |---|---|
-| Relay UDS absent / healthcheck fails at sandbox creation | Loud `OsSandboxConfigError`; session not created |
+| Relay UDS absent / healthcheck fails at sandbox creation | Loud backend creation error (`OsSandboxConfigError`); session not created |
 | Relay crashes mid-turn | In-flight UDS sessions reset; subsequent connects denied; no direct-egress fallback |
 | Policy violation | `EGRESS_DENIED` surfaced to the tool; audit record with reason; agent may report it, not override it |
 | DNS resolution failure | Deny (fail-closed) |
-| `network` explicit without relay config | Config-time loud error in both flowjet and soothe-nano |
-| `relay` key without `network` | Config-time loud error (dead key) |
+| `network` explicit without relay config | Config-time loud error in flowjet (shape) and nano (negotiation) |
+| Boolean `network` / backend `network` / top-level `sandbox:` | Load-time migration error in both flowjet and nano |
 | Tool ignores `LD_PRELOAD` | No route out of the bwrap netns; fails closed |
 
 ## 7. Security considerations
@@ -211,8 +193,9 @@ To be delivered in soothe-nano's relay RFC:
 - **Unit (policy engine)**: every denied/allowed address class, IPv4-mapped
   IPv6, `100.64/10`, metadata endpoint, domain exact/suffix matching, DNS
   failure, rebinding (resolution result differs from dial target).
-- **Unit (config adapter)**: `network` + relay validation matrix, dead-key and
-  contradictory-switch rejection, env injection payload.
+- **Unit (config adapter)**: RFC-CORE-013 shape acceptance, boolean/dead-key
+  rejection, and an assertion that the manager forwards `network=` to
+  `create_sandbox_backend` (flowjet `tests/unit/server/test_tool_sandbox.py`).
 - **Unit (shim)**: `getaddrinfo`/`connect` interception with a fake UDS server;
   denial error propagation; no-leak of original hostname into audit logs.
 - **Integration (Linux container with bwrap)**: real `curl`/`python` through
@@ -225,17 +208,16 @@ To be delivered in soothe-nano's relay RFC:
 
 ## 9. Rollout and compatibility
 
-1. Land relay code and unit tests in flowjet with the feature off by default.
-2. Land the soothe-nano contract; bump flowjet's soothe floor to the release
-   that contains it.
-3. In flowspace, set `flowjet.nano.sandbox.network` (or the `fromFiles`
-   equivalent), add the sidecar container and shared `emptyDir`, then roll the
-   deployment.
-4. Rollback: remove the `network` block (returns to documented tier defaults)
+1. Flowjet already has the forwarding path and soothe floor `>=1.4.4` (nano
+   2.1.9); no further upstream contract work is required.
+2. In flowspace, set `security.sandbox.network` in the nano.yml supplied via
+   `fromFiles` (not the old `flowjet.nano.sandbox.network` shape), add the
+   sidecar container and shared `emptyDir`, then roll the deployment.
+3. Rollback: remove the `network` block (returns to documented tier defaults)
    or disable `sandbox`; the sidecar becoming idle is harmless.
 
-Existing Seatbelt users are unaffected: `relay` is only read for the bwrap tier
-and is rejected if supplied on Seatbelt.
+Existing Seatbelt users are unaffected: `relay` is only negotiated by the bwrap
+tier and is rejected where it cannot be enforced.
 
 ## 10. Decisions fixed in this draft
 
@@ -251,13 +233,17 @@ and is rejected if supplied on Seatbelt.
 
 ## 11. References
 
-- soothe-nano `src/soothe_nano/sandbox/os_local.py` — `_resolve_network_policy`,
-  `_BwrapSession.build_argv` (`--unshare-net`), `network_posture`.
-- soothe-nano `src/soothe_nano/config/models.py` — `OsNetworkConfig`,
-  `OsLocalSandboxConfig._reject_legacy_egress_key`.
-- soothe `.platonic/specs/coreagent/RFC-CORE-012-os-sandbox-network-tiers.md`
-  §2.2 non-goals, §8 follow-up relay.
+- soothe-nano `src/soothe_nano/config/models.py` — `NetworkPolicyConfig`,
+  `NetworkEnforcement`, `SandboxConfig._reject_legacy_network_keys`.
+- soothe-nano `src/soothe_nano/sandbox/network.py` — `negotiate`,
+  `project_enforced`; `src/soothe_nano/sandbox/factory.py` —
+  `create_sandbox_backend(config, *, network=…)`.
+- soothe-nano `src/soothe_nano/sandbox/os_local.py` — bwrap `--unshare-net`,
+  relay UDS/shim bind, `network_posture`.
+- soothe `.platonic/specs/coreagent/RFC-CORE-013` — unified `security.sandbox`
+  network policy (RFC-CORE-012 archived).
 - flowjet `src/flowjet/core/sandbox/settings.py` — `ToolSandboxSettings`,
-  `SandboxSettingsLoader`.
+  `SandboxSettingsLoader`; `src/flowjet/core/sandbox/arbox.py` — manager
+  forwarding.
 - flowspace `charts/flowspace/values.yaml` / `charts/flowspace/templates/flowjet.yaml`
-  — current deployment shape and the dormant `network` declaration.
+  — current deployment shape and the sidecar slot to be added.

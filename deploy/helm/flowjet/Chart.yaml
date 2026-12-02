@@ -1,0 +1,13 @@
+apiVersion: v2
+name: flowjet
+description: FlowJet agent server stack — PostgreSQL/pgvector and flowjet-server
+type: application
+version: 0.1.0
+appVersion: "2.3.11"
+keywords:
+  - flowjet
+  - agent
+  - pgvector
+home: https://github.com/mirasoth/flowjet
+sources:
+  - https://github.com/mirasoth/flowjet

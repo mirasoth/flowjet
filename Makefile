@@ -5,10 +5,19 @@ HOST ?= 0.0.0.0
 PORT ?= 8618
 export UV_INDEX_URL
 
+HELM_CHART ?= deploy/helm/flowjet
+HELM_RELEASE ?= flowjet
+HELM_NAMESPACE ?= flowjet
+HELM_SECRETS ?= $(HELM_CHART)/values-secrets.yaml
+HELM_NANO_CONFIG ?= deploy/nano.yml
+HELM_CONFIG := --set-file flowjet.config.nanoYml=$(HELM_NANO_CONFIG)
+HELM_SECRET_VALUES := $(if $(wildcard $(HELM_SECRETS)),-f $(HELM_SECRETS))
+
 .PHONY: sync sync-dev format format-check lint lint-fix autofix typecheck check \
 	test test-unit test-integration test-server test-http test-acp test-coverage \
 	run serve examples examples-sdk examples-modes examples-http examples-acp examples-e2e \
-	build publish clean help
+	build publish clean help \
+	helm-lint helm-template helm-up helm-down
 
 help:
 	@echo "flowjet (FlowJet / fj) — agent CLI + server"
@@ -39,6 +48,12 @@ help:
 	@echo "  make run             - Start the server (HOST=0.0.0.0 PORT=8618)"
 	@echo "  make serve           - Alias for 'make run'"
 	@echo ""
+	@echo "Deployment (Helm):"
+	@echo "  make helm-lint      - Lint chart (inject deploy/nano.yml)"
+	@echo "  make helm-template  - Render chart manifests locally"
+	@echo "  make helm-up        - helm upgrade --install (set HELM_* to override)"
+	@echo "  make helm-down      - helm uninstall"
+	@echo ""
 	@echo "Examples (start server first with 'make run'):"
 	@echo "  make examples        - List available example commands"
 	@echo "  make examples-sdk    - OpenAI SDK end-to-end"
@@ -56,6 +71,11 @@ help:
 	@echo "  HOST                 - Server bind address (default: 0.0.0.0)"
 	@echo "  PORT                 - Server port (default: 8618)"
 	@echo "  UV_RUN               - Python runner (default: uv run)"
+	@echo "  HELM_CHART           - Chart path (default: deploy/helm/flowjet)"
+	@echo "  HELM_RELEASE         - Release name (default: flowjet)"
+	@echo "  HELM_NAMESPACE       - Namespace (default: flowjet)"
+	@echo "  HELM_SECRETS         - Secret values file (default: chart values-secrets.yaml)"
+	@echo "  HELM_NANO_CONFIG     - Nano profile (default: deploy/nano.yml)"
 
 sync:
 	uv sync --extra server
@@ -144,3 +164,17 @@ publish: build
 clean:
 	rm -rf dist/ build/ .pytest_cache/ .ruff_cache/ .mypy_cache/ htmlcov/ coverage.xml
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+
+# --- deployment (Helm) -----------------------------------------------------
+
+helm-lint:
+	helm lint $(HELM_CHART) $(HELM_CONFIG)
+
+helm-template:
+	helm template $(HELM_RELEASE) $(HELM_CHART) --namespace $(HELM_NAMESPACE) $(HELM_CONFIG) $(HELM_SECRET_VALUES)
+
+helm-up:
+	helm upgrade --install $(HELM_RELEASE) $(HELM_CHART) --namespace $(HELM_NAMESPACE) --create-namespace $(HELM_CONFIG) $(HELM_SECRET_VALUES) --wait
+
+helm-down:
+	helm uninstall $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)

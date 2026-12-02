@@ -90,9 +90,9 @@ class Settings(BaseSettings):
     # Tool sandbox mode. ``"off"`` (default) disables the sandbox entirely —
     # tools run host-side. ``"auto"`` enables the os_sandbox backend — real
     # OS-level isolation (Seatbelt on macOS, bwrap+seccomp on Linux) — when no
-    # explicit ``sandbox:`` section is present in the nano.yml. ``"os_sandbox"``
+    # explicit ``security.sandbox`` section is present in the nano.yml. ``"os_sandbox"``
     # forces os_sandbox even when the nano.yml has a different backend (useful
-    # for testing). An explicit ``sandbox:`` section in the nano.yml always wins
+    # for testing). An explicit ``security.sandbox`` section in nano.yml wins
     # over this setting.
     sandbox_mode: Literal["auto", "os_sandbox", "off"] = "off"
 

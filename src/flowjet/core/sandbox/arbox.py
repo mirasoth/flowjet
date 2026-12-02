@@ -540,7 +540,8 @@ class ToolSandboxManager:
         """Create a sandbox backend via nano's factory (backend-agnostic).
 
         Delegates to :func:`soothe_nano.sandbox.create_sandbox_backend` with
-        the raw ``backend`` config from nano.yml. The factory dispatches to
+        the raw ``backend`` config from nano.yml and the validated
+        ``security.sandbox.network`` policy. The factory dispatches to
         the registered backend (e.g. ArcBox, OsLocalSandbox) by ``type`` —
         flowjet never imports or calls a backend SDK directly.
 
@@ -552,7 +553,7 @@ class ToolSandboxManager:
         from soothe_nano.sandbox import create_sandbox_backend
 
         backend_cfg = SandboxBackendConfig(**self._settings.backend)
-        backend = create_sandbox_backend(backend_cfg)
+        backend = create_sandbox_backend(backend_cfg, network=self._settings.network_policy_config)
         if self._settings.is_os_sandbox:
             binder = getattr(backend, "bind_workspace", None)
             if binder is not None:

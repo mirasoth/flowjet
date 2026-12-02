@@ -59,7 +59,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     UV_PROJECT_ENVIRONMENT=/app/.venv uv sync --no-dev --frozen --no-editable --extra server
 
 # Default nano config, read by the service from $FLOWJET_HOME/config/nano.yml.
-COPY config/nano.yml /flowjet/config/nano.yml
+COPY deploy/nano.yml /flowjet/config/nano.yml
 
 # Bake reference skills into the flowjet user's ~/.agents/skills (the flowjet
 # user's $HOME, scanned by soothe-nano's SkillRoots).

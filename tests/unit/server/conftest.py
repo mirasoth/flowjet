@@ -45,7 +45,7 @@ class FakeArcBoxBackend:
         image: str = "",
         vcpus: int = 2,
         mem_mib: int = 2048,
-        network: bool = False,
+        network: object | None = None,
         workspace_root: str = "/workspace",
         default_timeout: int = 120,
         connect_timeout: float = 60.0,
@@ -58,6 +58,8 @@ class FakeArcBoxBackend:
         self._image = image
         self._vcpus = vcpus
         self._mem_mib = mem_mib
+        # The factory's `network` argument is the validated nano policy object
+        # (or None when the operator did not write a policy).
         self._network = network
         self._backend_type = backend_type
         self.workspace_root = workspace_root
@@ -159,7 +161,7 @@ def fake_backend(monkeypatch: pytest.MonkeyPatch) -> type[FakeArcBoxBackend]:
     FakeArcBoxBackend.instances = []
     FakeArcBoxBackend.registry = []
 
-    def _fake_create(config):
+    def _fake_create(config, network=None):
         """Fake factory: extract backend config fields and build a FakeArcBoxBackend."""
         backend_type = getattr(config, "type", None)
         if backend_type is None and isinstance(config, dict):
@@ -192,6 +194,9 @@ def fake_backend(monkeypatch: pytest.MonkeyPatch) -> type[FakeArcBoxBackend]:
                 val = sub.get(field)
             if val is not None:
                 kwargs[field] = val
+        # The factory-level policy is separate from backend-specific config;
+        # it is the value flowjet must forward from security.sandbox.network.
+        kwargs["network"] = network
         return FakeArcBoxBackend(**kwargs)
 
     # Patch the factory function in nano's sandbox module.

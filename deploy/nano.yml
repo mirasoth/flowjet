@@ -1,18 +1,17 @@
-# Server nano.yml — deployment config
-# PostgreSQL persistence + pgvector + DashScope (OpenAI-compatible) provider.
-# Mirrors ../soothe/deploy/nano.yml structure; keeps the DashScope provider
-# from config/nano.yml (server default).
+# Production config with os_sandbox enabled.
+# Tool calls run inside an OS-primitive sandbox (Seatbelt on macOS,
+# bubblewrap+seccomp on Linux) — real isolation without hardware virtualization.
 #
-# Mounted at /flowjet/config/nano.yml (default agent path).
-# Uses environment variable substitution (${ENV_VAR}).
+# Usage:
+#   fj serve --nano-config ./deploy/nano.yml
+# or set FLOWJET_NANO_CONFIG to this path.
+# This is the single shipped nano profile: Docker images bake it at
+# /flowjet/config/nano.yml and Helm mounts it there via the chart ConfigMap.
 #
-# Required env vars (set in deploy/.env):
-#   DASHSCOPE_API_KEY   - DashScope provider credential
-#   DASHSCOPE_BASE_URL  - DashScope API base URL
+# The os_sandbox backend uses identity path mapping (guest paths are host
+# paths), so no workspace staging is needed — the agent operates on the real
+# workspace directory, confined by the OS-level boundary.
 
-# =============================================================================
-# LLM Providers
-# =============================================================================
 providers:
   - name: dashscope
     provider_type: openai
@@ -21,14 +20,11 @@ providers:
     models:
       - glm-5.2
       - qwen3.7-plus
+      - qwen3.6-flash
       - kimi-k2.5
-      - kimi-k2.7-code
       - MiniMax-M3
       - text-embedding-v4
 
-# =============================================================================
-# Model Router
-# =============================================================================
 router_profiles:
   - name: production
     router:
@@ -41,16 +37,12 @@ router_profiles:
 active_router_profile: production
 
 embedding_profile:
-  - model_role: dashscope:text-embedding-v4
-    embedding_dims: 1536
+  model_role: dashscope:text-embedding-v4
+  embedding_dims: 1536
 
-# =============================================================================
-# Persistence Backend
-# =============================================================================
 persistence:
-  default_backend: postgresql
-  postgres_base_dsn: "postgresql://postgres:postgres@flowjet-pgvector:5432"
-  # Override the vectors DB name to match the pgvector store DSN below.
+  default_backend: sqlite
+  postgres_base_dsn: "postgresql://postgres:postgres@127.0.0.1:5432"
   postgres_databases:
     checkpoints: soothe_checkpoints
     metadata: soothe_metadata
@@ -60,23 +52,38 @@ persistence:
     pool_max_idle_seconds: 90
     pool_max_lifetime_seconds: 900
 
-# =============================================================================
-# Vector Stores
-# =============================================================================
+observability:
+  log_file_level: DEBUG
+
 vector_stores:
-  - name: pgvector
-    provider_type: pgvector
-    dsn: "postgresql://postgres:postgres@flowjet-pgvector:5432/flowjet_vectors"
-    pool_size: 8
+  - name: sqlite_vec_dev
+    provider_type: sqlite_vec
 
 vector_store_router:
-  default: "pgvector:soothe_default"
+  default: sqlite_vec_dev:soothe_default
 
-# =============================================================================
-# Security & Observability
-# =============================================================================
+tools:
+  wizsearch:
+    default_engines:
+      - duckduckgo
+      - tavily
+
 security:
-  allow_paths_outside_workspace: false
-
-observability:
-  log_file_level: INFO
+  allow_paths_outside_workspace: true
+  # No `network` key → tier default (Seatbelt public-only,
+  # bwrap loopback-only, Landlock no boundary). Legacy backend
+  # `network`/`egress` keys are load-time errors.
+  sandbox:
+    enabled: true
+    max_sandboxes: 32
+    idle_timeout_seconds: 300
+    min_free_bytes: 0
+    on_deny: drop
+    backend:
+      type: os_sandbox
+      os_sandbox:
+        workspace_root: null       # null = effective tool workspace
+        linux_tier: auto           # auto | bwrap | landlock
+        allow_degraded: false      # allow Landlock fallback
+        default_timeout: 120
+        env_allowlist: [PATH, LANG, LC_ALL, LC_CTYPE, TERM, TMPDIR, HOME]

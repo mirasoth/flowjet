@@ -35,7 +35,6 @@ def _backend_cfg(
     image: str = "img:1",
     vcpus: int = 2,
     mem_mib: int = 2048,
-    network: bool = False,
     workspace_root: str = "/workspace",
     default_timeout: int = 120,
     connect_timeout: float = 60.0,
@@ -53,8 +52,6 @@ def _backend_cfg(
     time. The backend keeps its default (300s) for its own guest reaper.
     """
     arcbox: dict = {"image": image, "vcpus": vcpus, "mem_mib": mem_mib}
-    if network:
-        arcbox["network"] = True
     if workspace_root != "/workspace":
         arcbox["workspace_root"] = workspace_root
     if default_timeout != 120:
@@ -76,6 +73,7 @@ def _settings(
     max_sandboxes: int | None = 8,
     idle_timeout_seconds: float = 300.0,
     min_free_bytes: int = 0,
+    network_policy: dict | None = None,
     **backend_kwargs,
 ) -> ToolSandboxSettings:
     """Build ToolSandboxSettings with the new backend config format.
@@ -94,11 +92,12 @@ def _settings(
         max_sandboxes=max_sandboxes,
         idle_timeout_seconds=idle_timeout_seconds,
         min_free_bytes=min_free_bytes,
+        network_policy=network_policy,
     )
 
 
 # ---------------------------------------------------------------------------
-# nano.yml sandbox section parsing
+# nano.yml security.sandbox section parsing
 # ---------------------------------------------------------------------------
 
 
@@ -108,13 +107,31 @@ def test_parse_defaults_to_disabled() -> None:
     assert SandboxSettingsLoader.parse_section({}).enabled is False
 
 
-def test_network_defaults_to_off() -> None:
-    """Guest egress is opt-in: `true` exposes the host's whole routing table."""
+def test_network_summary_defaults_to_none() -> None:
+    """A written network policy is summarized for logs; omission stays None."""
     settings = _settings()
-    assert settings.network is False
-    # Explicit opt-in still works.
-    settings_net = _settings(network=True)
-    assert settings_net.network is True
+    assert settings.network is None
+    settings_net = _settings(network_policy={"classes": {"public": "allow", "lan": "deny"}})
+    assert settings_net.network == "lan=deny public=allow"
+
+
+def test_network_policy_config_validates_rfc013_shape() -> None:
+    """The policy handed to nano's factory is a validated RFC-CORE-013 object."""
+    settings = _settings(network_policy={"classes": {"loopback": "deny", "public": "allow"}})
+    policy = settings.network_policy_config
+    assert policy is not None
+    assert policy.classes == {"loopback": "deny", "public": "allow"}
+
+    with pytest.raises(ValueError, match="security.sandbox.network is invalid"):
+        _ = _settings(network_policy={"classes": {"local_network": "deny"}}).network_policy_config
+
+
+def test_parse_section_rejects_network_on_disabled_sandbox() -> None:
+    """Mirrors nano's dead-key rule instead of deferring failure to first turn."""
+    with pytest.raises(ValueError, match="requires security.sandbox.enabled"):
+        SandboxSettingsLoader.parse_section(
+            {"enabled": False, "network": {"classes": {"public": "allow"}}}
+        )
 
 
 def test_disk_watermark_defaults_to_disabled() -> None:
@@ -139,11 +156,11 @@ def test_parse_reads_flowjet_keys_and_ignores_nano_keys() -> None:
                     "image": "flowjet-server:latest",
                     "vcpus": 4,
                     "mem_mib": 4096,
-                    "network": False,
                     "workspace_root": "/data",
                     "default_timeout": 30,
                 },
             },
+            "network": {"classes": {"loopback": "deny", "public": "allow"}},
             "idle_timeout_seconds": 60,
             "max_sandboxes": 2,
             # nano-owned placement policy keys must be ignored here.
@@ -156,7 +173,7 @@ def test_parse_reads_flowjet_keys_and_ignores_nano_keys() -> None:
     assert settings.image == "flowjet-server:latest"
     assert settings.vcpus == 4
     assert settings.mem_mib == 4096
-    assert settings.network is False
+    assert settings.network == "loopback=deny public=allow"
     assert settings.workspace_root == "/data"
     assert settings.default_timeout == 30
     assert settings.idle_timeout_seconds == 60
@@ -324,9 +341,9 @@ def test_load_settings_from_explicit_path(tmp_path: Path) -> None:
     path = tmp_path / "nano.yml"
     _ = path.write_text(
         "models:\n  default: gpt-x\n"
-        "sandbox:\n  enabled: true\n"
-        "  backend:\n    type: arcbox\n"
-        "    arcbox:\n      image: img:1\n      vcpus: 3\n",
+        "security:\n  sandbox:\n    enabled: true\n"
+        "    backend:\n      type: arcbox\n"
+        "      arcbox:\n        image: img:1\n        vcpus: 3\n",
         encoding="utf-8",
     )
     settings = SandboxSettingsLoader.load(path)
@@ -344,7 +361,7 @@ def test_load_settings_from_default_path(tmp_path: Path, monkeypatch: pytest.Mon
     assert SandboxSettingsLoader.load(None).enabled is False  # no file at all
 
     _ = default.write_text(
-        "sandbox:\n  enabled: true\n  backend:\n    type: arcbox\n    arcbox:\n      image: img\n",
+        "security:\n  sandbox:\n    enabled: true\n    backend:\n      type: arcbox\n      arcbox:\n        image: img\n",
         encoding="utf-8",
     )
     settings = SandboxSettingsLoader.load(None)
@@ -353,9 +370,29 @@ def test_load_settings_from_default_path(tmp_path: Path, monkeypatch: pytest.Mon
 
 def test_load_settings_rejects_invalid_yaml(tmp_path: Path) -> None:
     path = tmp_path / "nano.yml"
-    _ = path.write_text("sandbox: [unclosed", encoding="utf-8")
+    _ = path.write_text("security:\n  sandbox: [unclosed", encoding="utf-8")
     with pytest.raises(ValueError):
         _ = SandboxSettingsLoader.load(path)
+
+
+def test_load_settings_rejects_legacy_top_level_sandbox(tmp_path: Path) -> None:
+    """RFC-CORE-013 hard cut: no dual-read of the old top-level block."""
+    path = tmp_path / "nano.yml"
+    _ = path.write_text("sandbox:\n  enabled: true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="security:"):
+        _ = SandboxSettingsLoader.load(path)
+
+
+def test_parse_section_rejects_legacy_network_keys() -> None:
+    with pytest.raises(ValueError, match="security.sandbox.network"):
+        SandboxSettingsLoader.parse_section(
+            {
+                "enabled": True,
+                "backend": {"type": "os_sandbox", "os_sandbox": {"egress": {"enabled": False}}},
+            }
+        )
+    with pytest.raises(ValueError, match="must be an object"):
+        SandboxSettingsLoader.parse_section({"network": True})
 
 
 # ---------------------------------------------------------------------------
@@ -377,11 +414,30 @@ async def test_open_spawns_sandbox_and_pushes_workspace(
         assert backend._image == "img:1"
         assert backend._vcpus == 3
         assert backend._mem_mib == 512
-        assert backend._network is False
+        assert backend._network is None
         tree = backend.tree
         assert tree["/workspace/a.txt"] == b"alpha"
         assert tree["/workspace/sub/b.txt"] == b"beta"
         assert not any("__pycache__" in name for name in tree)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_open_forwards_network_policy_to_backend(
+    fake_backend: type,
+    tmp_path: Path,
+    make_workspace,
+) -> None:
+    """security.sandbox.network must reach the backend created by the manager."""
+    ws = make_workspace(tmp_path)
+    policy = {"classes": {"loopback": "deny", "public": "allow"}}
+    manager = ToolSandboxManager(_settings(image="img:1", network_policy=policy))
+    try:
+        await manager.open_workspace(str(ws))
+        backend = fake_backend.instances[0]
+        assert backend._network is not None
+        assert backend._network.classes == {"loopback": "deny", "public": "allow"}
     finally:
         await manager.shutdown()
 
@@ -645,7 +701,7 @@ async def test_open_refuses_below_disk_watermark(
     manager = ToolSandboxManager(_settings(image="img:1", min_free_bytes=1024))
     try:
         # Patch the factory to set a low free space on the created backend.
-        def _low_free_create(config):
+        def _low_free_create(config, network=None):
             arcbox = getattr(config, "arcbox", None)
             kwargs = {}
             for field in (
@@ -960,9 +1016,9 @@ def test_build_sandbox_manager_enabled(tmp_path: Path) -> None:
 
     settings = _settings_for(
         tmp_path,
-        "sandbox:\n  enabled: true\n"
-        "  backend:\n    type: arcbox\n"
-        "    arcbox:\n      image: flowjet-server:latest\n",
+        "security:\n  sandbox:\n    enabled: true\n"
+        "    backend:\n      type: arcbox\n"
+        "      arcbox:\n        image: flowjet-server:latest\n",
     )
     manager = build_sandbox_manager(settings)
     assert manager is not None
@@ -976,7 +1032,7 @@ def test_build_sandbox_manager_enabled(tmp_path: Path) -> None:
     # deferred to nano's factory at spawn time, not flowjet's settings layer).
     bare = _settings_for(
         tmp_path,
-        "sandbox:\n  enabled: true\n  backend:\n    type: arcbox\n    arcbox: {}\n",
+        "security:\n  sandbox:\n    enabled: true\n    backend:\n      type: arcbox\n      arcbox: {}\n",
     )
     bare_manager = build_sandbox_manager(bare)
     assert bare_manager is not None

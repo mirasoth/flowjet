@@ -1,0 +1,83 @@
+# Default values for the FlowJet chart.
+# Config: pass --set-file flowjet.config.nanoYml=deploy/nano.yml
+# (make helm-up does this by default; fail-loud guard below).
+# Secrets: pass -f values-secrets.yaml (gitignored) or point `existingSecret` at a
+# Secret managed outside Helm.
+
+nameOverride: ""
+fullnameOverride: ""
+existingSecret: ""
+imagePullPolicy: IfNotPresent
+
+# ---------------------------------------------------------------------------
+# PostgreSQL + pgvector
+# ---------------------------------------------------------------------------
+postgres:
+  image:
+    repository: registry.cn-hangzhou.aliyuncs.com/lacogito/pgvector
+    tag: pg17
+  command:
+    - postgres
+    - -c
+    - max_connections=200
+    - -c
+    - shared_buffers=256MB
+    - -c
+    - work_mem=64MB
+  service:
+    type: ClusterIP
+    port: 5432
+  persistence:
+    size: 20Gi
+    storageClass: ""
+  shmSize: 256Mi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 2Gi
+
+# ---------------------------------------------------------------------------
+# flowjet-server
+# ---------------------------------------------------------------------------
+flowjet:
+  replicaCount: 1
+  image:
+    repository: registry.cn-hangzhou.aliyuncs.com/lacogito/flowjet-server
+    tag: v2.3.11
+  # Nano profile mounted at /flowjet/config/nano.yml. Empty is a render error;
+  # Makefile default: deploy/nano.yml (HELM_NANO_CONFIG to override).
+  config:
+    nanoYml: ""
+  host: 0.0.0.0
+  port: 8618
+  dashscopeBaseUrl: https://dashscope.aliyuncs.com/compatible-mode/v1
+  # Optional: markdown (default) | json | both.
+  clarificationFormat: ""
+  service:
+    type: ClusterIP
+    port: 8618
+    # Set with type: NodePort for direct local access, e.g. 30818.
+    nodePort: null
+  persistence:
+    size: 20Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 2Gi
+  securityContext:
+    allowPrivilegeEscalation: false
+
+# ---------------------------------------------------------------------------
+# Rendered into one chart Secret unless `existingSecret` is set.
+# Never commit filled-in secret values.
+# ---------------------------------------------------------------------------
+secrets:
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: postgres
+  DASHSCOPE_API_KEY: ""
+  FLOWJET_API_KEY: ""

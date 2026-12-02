@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "flowjet.fullname" . }}-server-data
+  labels:
+    {{- include "flowjet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.flowjet.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.flowjet.persistence.size }}

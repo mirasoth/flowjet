@@ -78,7 +78,7 @@ Walkthroughs for the OpenAI SDK, raw HTTP, and ACP: [examples/README.md](example
 
 ## Configuration
 
-Both the CLI and server read `nano.yml` — the CLI from `$FLOWJET_HOME/config/nano.yml` (default `~/.flowjet/config/nano.yml`), the server from `/flowjet/config/nano.yml`. `fj setup` writes one for you; for server deployments, mount your own. A minimal example:
+Both the CLI and server read `nano.yml` — the CLI from `$FLOWJET_HOME/config/nano.yml` (default `~/.flowjet/config/nano.yml`), the server from `/flowjet/config/nano.yml`. `fj setup` writes one for you; for server deployments, mount your own. The shipped profile is [`deploy/nano.yml`](deploy/nano.yml) (sandbox-enabled, SQLite): both Dockerfiles bake it into the image and `make helm-up` mounts the same file. A minimal example:
 
 ```yaml
 providers:

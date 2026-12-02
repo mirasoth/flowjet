@@ -1,13 +1,9 @@
-"""Server-owned ``sandbox:`` settings parsed from the nano.yml.
+"""Server-owned ``security.sandbox`` settings parsed from nano.yml.
 
-The sandbox lifecycle (create/connect/kill) is owned by soothe-nano's
-sandbox backend factory (via :func:`create_sandbox_backend`); flowjet
-only reads the config fields it needs for **pool management** (LRU
-eviction, idle reaping, workspace staging, disk watermark) and passes
-the full ``backend`` config to nano at backend construction time. No
-backend SDK symbols are imported or called here — flowjet is
-backend-agnostic and delegates construction to nano's
-:class:`~soothe_nano.sandbox.SandboxBackendFactory`.
+Top-level ``sandbox:`` and backend ``network``/``egress`` keys are load-time
+migration errors; flowjet mirrors the hard cut. Lifecycle and enforcement are
+owned by soothe-nano — flowjet reads pool fields for its own manager and passes
+both ``backend`` and the validated ``network`` policy to nano's factory.
 """
 
 from __future__ import annotations
@@ -82,41 +78,23 @@ def compute_max_sandboxes(
 
 @dataclass(slots=True)
 class ToolSandboxSettings:
-    """Server-owned ``sandbox:`` keys parsed from the nano.yml.
+    """Pool fields from ``security.sandbox``; ``backend`` is passed to nano.
 
-    Uses the **multi-backend config format** (breaking change from the old
-    flat ``image`` / ``vcpus`` / etc. fields). The ``backend`` dict is passed
-    verbatim to nano's :func:`~soothe_nano.sandbox.create_sandbox_backend`,
-    which dispatches to the registered factory by ``type``::
+    Expected shape::
 
-        sandbox:
-          enabled: true
-          max_sandboxes: 8         # pool cap (0=unlimited, None=compute)
-          min_free_bytes: 0        # disk watermark (0 = off)
-          idle_timeout_seconds: 300
-          backend:
-            type: arcbox
-            arcbox:
-              image: <image ref>    # guest image; must ship python3 + coreutils
-              vcpus: 2
-              mem_mib: 2048
-              network: false        # guest egress; OFF by default
-              workspace_root: /workspace
-              default_timeout: 120
-              connect_timeout: 60
-              idle_timeout_seconds: 300
-              # ... other backend-specific fields
+        security:
+          sandbox:
+            enabled: true
+            max_sandboxes: 8       # 0=unlimited, none=compute
+            min_free_bytes: 0      # 0=off
+            idle_timeout_seconds: 300
+            network:               # policy; nano negotiates and enforces it
+              classes: {loopback: deny, public: allow}
+            backend: {type: arcbox, arcbox: {...}}
 
-    Pool-management fields (``max_sandboxes``, ``min_free_bytes``,
-    ``idle_timeout_seconds``) live at the ``sandbox:`` top level because they
-    are backend-agnostic. Backend-specific lifecycle fields live under
-    ``sandbox.backend.<type>`` and are opaque to flowjet — it passes them
-    through to nano's factory unchanged.
-
-    The sandbox lifecycle (create/connect/kill) is delegated to nano's
-    :func:`create_sandbox_backend` via the ``backend`` config; flowjet only
-    manages the **pool** (LRU eviction, idle reaping, workspace staging, disk
-    watermark). No backend SDK symbols are imported here.
+    Backend fields are opaque to flowjet; ``network`` is validated here but
+    negotiated and enforced by nano. The same object feeds the log-facing
+    :attr:`network` summary and :attr:`network_policy_config`.
     """
 
     enabled: bool = False
@@ -134,6 +112,9 @@ class ToolSandboxSettings:
     # this (seconds). Also read from the backend config as a fallback for
     # logging when the backend defines its own idle timeout.
     idle_timeout_seconds: float = 300.0
+    # Raw `security.sandbox.network` policy object. Validated at load time,
+    # passed to nano's backend factory, and summarized for logs.
+    network_policy: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.enabled and not self.backend:
@@ -190,9 +171,34 @@ class ToolSandboxSettings:
         return int(self._backend_config.get("mem_mib", 2048))
 
     @property
-    def network(self) -> bool:
-        """Guest network egress from the backend config (for logging)."""
-        return bool(self._backend_config.get("network", False))
+    def network(self) -> str | None:
+        """Log summary of ``network.classes`` (e.g. ``"lan=deny public=allow"``).
+
+        ``None`` when no policy was written; nano owns negotiation/enforcement.
+        """
+        if not isinstance(self.network_policy, dict):
+            return None
+        classes = self.network_policy.get("classes")
+        if not isinstance(classes, dict) or not classes:
+            return None
+        return " ".join(f"{key}={value}" for key, value in sorted(classes.items()))
+
+    @property
+    def network_policy_config(self) -> Any:
+        """Validated nano policy object for ``create_sandbox_backend(network=...)``.
+
+        ``None`` means no operator intent (nano applies its tier default).
+        Validation errors are re-raised with the config path so an invalid
+        policy fails loudly at sandbox creation rather than being ignored.
+        """
+        if self.network_policy is None:
+            return None
+        from soothe_nano.config.models import NetworkPolicyConfig
+
+        try:
+            return NetworkPolicyConfig.model_validate(self.network_policy)
+        except ValueError as exc:
+            raise ValueError(f"security.sandbox.network is invalid: {exc}") from exc
 
     @property
     def workspace_root(self) -> str:
@@ -293,24 +299,48 @@ class SandboxSettingsLoader:
 
     @staticmethod
     def parse_section(section: Any) -> ToolSandboxSettings:
-        """Parse the raw ``sandbox:`` mapping from nano.yml.
+        """Read ``security.sandbox``: pool keys + backend + validated network.
 
-        Reads the new multi-backend format (``sandbox.backend.type`` +
-        ``sandbox.backend.<type>``). Pool-management keys (``max_sandboxes``,
-        ``min_free_bytes``, ``idle_timeout_seconds``) are read from the
-        ``sandbox:`` top level. The remaining ``sandbox:`` keys (``on_deny``,
-        ``placement_overrides``, ``max_shuttle_bytes``) belong to soothe-nano's
-        placement policy and stay in the loaded ``SootheConfig`` — flowjet
-        never reads them.
+        ``on_deny`` / placement keys stay with soothe-nano's ``SootheConfig``.
         """
         if not isinstance(section, dict):
             return ToolSandboxSettings()
+        backend = section.get("backend")
+        if isinstance(backend, dict):
+            for backend_name in ("arcbox", "os_sandbox"):
+                sub = backend.get(backend_name)
+                if isinstance(sub, dict) and ("network" in sub or "egress" in sub):
+                    raise ValueError(
+                        f"security.sandbox.backend.{backend_name}.network/egress is a "
+                        "legacy key; move the policy to "
+                        "security.sandbox.network.classes"
+                    )
+        network_policy = section.get("network")
+        if network_policy is not None:
+            if not isinstance(network_policy, dict):
+                raise ValueError(
+                    "security.sandbox.network must be an object with `classes`; "
+                    "boolean shortcuts are no longer accepted"
+                )
+            from soothe_nano.config.models import NetworkPolicyConfig
+
+            try:
+                NetworkPolicyConfig.model_validate(network_policy)
+            except ValueError as exc:
+                raise ValueError(f"security.sandbox.network is invalid: {exc}") from exc
+            if not section.get("enabled", False):
+                raise ValueError(
+                    "security.sandbox.network requires security.sandbox.enabled: true; "
+                    "drop the network block or enable the sandbox"
+                )
         # Pool-management fields owned by flowjet.
         pool_keys = {"max_sandboxes", "min_free_bytes", "idle_timeout_seconds"}
         values: dict[str, Any] = {}
         for k in ("enabled", "backend", *pool_keys):
             if k in section:
                 values[k] = section[k]
+        if network_policy is not None:
+            values["network_policy"] = network_policy
         # ``max_sandboxes: None`` in YAML parses as the string "none"; map
         # that to ``None`` so :meth:`effective_max_sandboxes` computes the cap.
         # ``max_sandboxes: 0`` means unlimited (no LRU eviction).
@@ -353,7 +383,15 @@ class SandboxSettingsLoader:
 
         if not isinstance(raw, dict):
             return ToolSandboxSettings()
-        return cls.parse_section(raw.get("sandbox"))
+        if "sandbox" in raw:
+            raise ValueError(
+                "top-level `sandbox:` in nano.yml was moved under `security:`; "
+                "no dual-read is available"
+            )
+        security = raw.get("security")
+        if not isinstance(security, dict):
+            return ToolSandboxSettings()
+        return cls.parse_section(security.get("sandbox"))
 
 
 __all__ = ["SandboxSettingsLoader", "ToolSandboxSettings"]
