@@ -10,9 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.1] — 2026-12-02
+
 ### Changed
 
 - Default `FLOWJET_HOME` and `SOOTHE_HOME` to `/agent` in the Docker images and Helm chart, with the baked nano config, volume mounts and working directory moved to match. Python-side defaults (`~/.flowjet`, `~/.soothe`) are unchanged.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.4.0...v2.4.1
 
 ## [2.4.0] — 2026-12-02
 
