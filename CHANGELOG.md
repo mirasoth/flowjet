@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.2] — 2026-12-03
+
+### Changed
+
+- Raise the `soothe` floor to `>= 1.4.7` (soothe-nano 2.1.10, langchain-typesafe 0.1.0). No flowjet code changes. Picks up: parked follow-on handoffs surface in the TUI in any interaction mode; a circuit breaker stops retrying the TypeSafe classifier endpoint after a permanent HTTP failure (401/403/404/410/451); eval steps run on the generation model instead of the fast orchestration model (prose-verdict re-audit cycles); the iteration cursor survives a clarification park; `ask_user` / `request_plan_mode` are pinned into the nano core tool set so they survive per-hop progressive binding.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.4.1...v2.4.2
+
 ## [2.4.1] — 2026-12-02
 
 ### Changed
