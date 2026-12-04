@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.3] — 2026-12-04
+
+### Changed
+
+- Raise the `soothe` floor to `>= 1.4.10` (soothe-nano 2.1.13, soothe-deepagents 0.8.7). No flowjet code changes. Picks up: read-only lookups now converge — a prompt hint batches remaining `ls`/`glob`/`grep`/`read_file` calls after `agent.loop.lookup_convergence_threshold` (15) calls or `lookup_serial_wave_streak` (3) single-lookup responses; the per-step tool budget is tiered by task complexity (`agent.loop.tool_call_budget_by_complexity`: minimal 25 / simple 75 / complex 300) instead of a flat 500; the resident thread policy batches independent lookups into one response; `grep` accepts up to 8 literal patterns in one call and `rg -e p1 -e p2` redirects to it, so multi-string searches no longer cost one call per pattern; goal-status is a single source of truth — clarification parks are atomic, superseded "Next step" handoffs are voided durably, and status corrections persist immediately.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.4.2...v2.4.3
+
 ## [2.4.2] — 2026-12-03
 
 ### Changed
