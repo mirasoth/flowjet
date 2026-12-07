@@ -1,6 +1,6 @@
 """Portable checkpointer-backed session store for surfaces (HTTP/ACP).
 
-Opens one *read* handle with :meth:`~flowjet.core.agent.workspace.Checkpointers.open`
+Opens one *read* handle with :meth:`~flowjet.core.agent.workspace.Checkpointers.open_loop_affine`
 on the calling event loop; worker-owned checkpointers are never touched. Only
 ``alist`` / ``aget_tuple`` / ``aput`` / ``acopy_thread`` are used, so both
 supported durability backends (sqlite, postgresql) work without store-specific
@@ -292,10 +292,14 @@ class CheckpointSessionStore:
         *,
         config_path: str | Path | None,
         policy: str | None,
+        pool_max_size: int | None = None,
+        pool_owners: int = 1,
     ) -> None:
         self._index = index
         self._config_path = config_path
         self._policy = policy
+        self._pool_max_size = pool_max_size
+        self._pool_owners = max(1, int(pool_owners))
         self._lock = asyncio.Lock()
         self._cm: Any | None = None
         self._saver: Any | None = None
@@ -336,7 +340,14 @@ class CheckpointSessionStore:
                     config = FlowJetConfigLoader.load(self._config_path, backend=backend)
                 except FileNotFoundError:
                     config = FlowJetConfigLoader.default(backend)
-                cm = Checkpointers.open(config)
+                from flowjet.core.agent.workspace import derive_owner_pool_max_size
+
+                max_size = self._pool_max_size
+                if max_size is None or max_size <= 0:
+                    max_size = derive_owner_pool_max_size(config, owners=self._pool_owners)
+                cm = Checkpointers.open_loop_affine(
+                    config, owner="server:session-store", max_size=max_size
+                )
                 saver = await cm.__aenter__()
             except Exception:  # noqa: BLE001 - persistence is degraded, not fatal
                 self._failed = True

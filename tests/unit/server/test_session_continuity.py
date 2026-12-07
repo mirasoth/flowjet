@@ -217,14 +217,14 @@ def _patch_adapter_env(
     }
 
     @asynccontextmanager
-    async def fake_open(_config: Any) -> Any:
+    async def fake_open(_config: Any, **_kwargs: Any) -> Any:
         record["opened"] += 1
         if open_raises:
             raise RuntimeError("sqlite unavailable")
         yield sentinel_cp
         record["closed"] += 1
 
-    monkeypatch.setattr(workspace_mod.Checkpointers, "open", fake_open)
+    monkeypatch.setattr(workspace_mod.Checkpointers, "open_loop_affine", fake_open)
 
     def fake_create(_config_path: Any = None, **kwargs: Any) -> Any:
         record["built"].append(kwargs)

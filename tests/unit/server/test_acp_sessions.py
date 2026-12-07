@@ -157,17 +157,17 @@ def tmp_path() -> Iterator[Path]:
 
 @pytest.fixture()
 def install_saver(monkeypatch: pytest.MonkeyPatch):
-    """Patch ``Checkpointers.open`` to yield the requested saver (or ``None``)."""
+    """Patch ``Checkpointers.open_loop_affine`` to yield the requested saver."""
 
     def _install(saver: Any) -> list[Any]:
         opened: list[Any] = []
 
         @asynccontextmanager
-        async def fake_open(config: Any):
+        async def fake_open(config: Any, **_kwargs: Any):
             opened.append(config)
             yield saver
 
-        monkeypatch.setattr(Checkpointers, "open", fake_open)
+        monkeypatch.setattr(Checkpointers, "open_loop_affine", fake_open)
         return opened
 
     return _install

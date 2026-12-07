@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     # legacy behavior (every turn starts a fresh conversation).
     server_checkpointer: str = "auto"
 
+    # Per-loop ceiling for the PostgreSQL checkpointer pool. Every pool worker
+    # plus the server-loop session handle owns its own loop-affine pool, so the
+    # configured process ceiling is split across them. 0 derives the split; an
+    # explicit value is clamped to the configured ceiling.
+    checkpointer_pool_max_size: int = 0
+
     # Clarification (``ask_user`` pause) egress format. ``markdown`` (default)
     # renders the questions as a Markdown agent message — byte-identical to
     # the historical wire, so generic ACP hosts see no change. ``json``

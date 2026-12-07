@@ -76,6 +76,7 @@ def build_isolating_nano_backend(
     workspace_resolver: Any = None,
     sandbox_manager: Any | None = None,
     checkpointer_policy: str | None = "off",
+    checkpointer_pool_max_size: int | None = None,
 ) -> Any:
     """Construct IsolatingRuntimeBackend with a NanoAgentAdapter factory."""
     return IsolatingBackendBuilder.build(
@@ -88,6 +89,7 @@ def build_isolating_nano_backend(
         workspace_resolver=workspace_resolver,
         sandbox_manager=sandbox_manager,
         checkpointer_policy=checkpointer_policy,
+        checkpointer_pool_max_size=checkpointer_pool_max_size,
     )
 
 

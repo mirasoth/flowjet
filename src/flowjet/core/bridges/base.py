@@ -92,12 +92,16 @@ class AgentAdapterBase:
         agent_factory: Any | None = None,
         sandbox_manager: ToolSandboxManager | None = None,
         checkpointer_policy: str | None = "off",
+        checkpointer_pool_max_size: int | None = None,
+        checkpointer_pool_owners: int = 1,
     ) -> None:
         self._agent = agent
         self._config_path = config_path
         self._agent_factory = agent_factory
         self._sandbox_manager = sandbox_manager
         self._checkpointer_policy = str(checkpointer_policy or "off").strip().lower()
+        self._checkpointer_pool_max_size = checkpointer_pool_max_size
+        self._checkpointer_pool_owners = max(1, int(checkpointer_pool_owners))
         self._checkpointer: Any | None = None
         self._checkpointer_cm: Any | None = None
         self._checkpointer_failed = False
@@ -108,6 +112,11 @@ class AgentAdapterBase:
         self._tainted = False
         self._generation = 1 if agent is not None else 0
 
+    @property
+    def pool_owner(self) -> str:
+        """Identity of the loop that owns this adapter's checkpointer pool."""
+        return f"worker:{self.label}:{id(self):x}"
+
     def _build(self, *, sandbox_backend: Any) -> Any:
         return create_server_agent_instance(
             self._config_path,
@@ -116,7 +125,11 @@ class AgentAdapterBase:
         )
 
     async def _ensure_checkpointer(self) -> Any | None:
-        """Open the shared checkpointer on this worker's event loop (once).
+        """Open this worker's checkpointer on this worker's event loop (once).
+
+        The pool is loop-affine: a psycopg async pool binds its asyncio
+        primitives to the loop that opens it, so it is created here and closed
+        by :meth:`cleanup` before the worker's loop goes away.
 
         Failure is sticky and non-fatal: the server keeps serving turns without
         cross-turn memory (the pre-checkpointer behavior) instead of dying.
@@ -128,15 +141,18 @@ class AgentAdapterBase:
         if self._checkpointer is not None or self._checkpointer_failed:
             return self._checkpointer
         from flowjet.core.agent.config import FlowJetConfigLoader
-        from flowjet.core.agent.workspace import Checkpointers
+        from flowjet.core.agent.workspace import Checkpointers, derive_owner_pool_max_size
 
         backend = resolve_backend(Surface.SERVER)
         try:
             config = FlowJetConfigLoader.load(self._config_path, backend=backend)
         except FileNotFoundError:
             config = FlowJetConfigLoader.default(backend)
+        max_size = self._checkpointer_pool_max_size
+        if max_size is None or max_size <= 0:
+            max_size = derive_owner_pool_max_size(config, owners=self._checkpointer_pool_owners)
         try:
-            cm = Checkpointers.open(config)
+            cm = Checkpointers.open_loop_affine(config, owner=self.pool_owner, max_size=max_size)
             checkpointer = await cm.__aenter__()
         except Exception:  # noqa: BLE001 - persistence is degraded, not fatal
             self._checkpointer_failed = True
@@ -293,6 +309,7 @@ class IsolatingBackendBuilder:
         workspace_resolver: Any = None,
         sandbox_manager: Any | None = None,
         checkpointer_policy: str | None = "off",
+        checkpointer_pool_max_size: int | None = None,
         session_store: Any | None = None,
     ) -> IsolatingRuntimeBackend:
         """Construct the pool-backed backend with a per-worker adapter factory.
@@ -303,8 +320,14 @@ class IsolatingBackendBuilder:
         default) makes each worker's adapter open the shared thread-state
         checkpointer. ``session_store`` is injectable for tests; the default
         is a checkpointer-backed store over the flowjet-owned session index.
+        ``checkpointer_pool_max_size`` caps each loop-affine checkpointer pool;
+        ``None``/``0`` derives it by splitting the configured process ceiling
+        across every owner (workers plus the server-loop session handle).
         """
         from flowjet.core.runtime.isolation import IsolatingRuntimeBackend, PoolSettings
+
+        settings = pool_settings if pool_settings is not None else PoolSettings()
+        owners = max(1, int(settings.max_size)) + 1
 
         if session_store is None:
             from flowjet.core.runtime.isolation.session_store import CheckpointSessionStore
@@ -315,16 +338,20 @@ class IsolatingBackendBuilder:
                 (Path(home).expanduser() if home else flowjet_home()) / "data" / "sessions.json"
             )
             session_store = CheckpointSessionStore(
-                index=index, config_path=config_path, policy=checkpointer_policy
+                index=index,
+                config_path=config_path,
+                policy=checkpointer_policy,
+                pool_max_size=checkpointer_pool_max_size,
+                pool_owners=owners,
             )
-
-        settings = pool_settings if pool_settings is not None else PoolSettings()
 
         def factory() -> Any:
             return adapter_cls(
                 config_path=config_path,
                 sandbox_manager=sandbox_manager,
                 checkpointer_policy=checkpointer_policy,
+                checkpointer_pool_max_size=checkpointer_pool_max_size,
+                checkpointer_pool_owners=owners,
             )
 
         return IsolatingRuntimeBackend(

@@ -64,6 +64,7 @@ class ServerRuntimeBuilder:
         allow_external_workspace: bool,
         pool_settings: Any,
         checkpointer_policy: str | None = "auto",
+        checkpointer_pool_max_size: int | None = None,
         watched_subdirs: Sequence[str] | None = None,
         sandbox_mode: str = "off",
     ) -> RuntimeBackend:
@@ -86,6 +87,7 @@ class ServerRuntimeBuilder:
             workspace_resolver=workspace_resolver,
             sandbox_manager=sandbox_manager,
             checkpointer_policy=checkpointer_policy,
+            checkpointer_pool_max_size=checkpointer_pool_max_size,
         )
         if backend is Backend.SOOTHE:
             return cast("RuntimeBackend", build_isolating_soothe_backend(**common))

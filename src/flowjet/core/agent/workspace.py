@@ -1,9 +1,10 @@
-"""Workspace env binding and sqlite checkpointer opening."""
+"""Workspace env binding and checkpointer opening."""
 
 from __future__ import annotations
 
 import logging
 import os
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,6 +16,11 @@ logger = logging.getLogger(__name__)
 
 # Treatments of the checkpointer policy that mean "do not persist".
 _OFF_VALUES = frozenset({"", "off", "disabled", "none", "false", "0"})
+
+# Database provisioning is a process-level concern (one DDL pass), independent
+# of how many loop-affine pools exist.
+_databases_ready = False
+_databases_lock = threading.Lock()
 
 
 def checkpointer_policy_enabled(policy: str | None) -> bool:
@@ -88,19 +94,42 @@ class Checkpointers:
     async def open(config: Any) -> AsyncIterator[Any | None]:
         """Yield a checkpointer for the config's resolved durability backend.
 
+        Thin wrapper over :meth:`open_loop_affine` for callers with no pool
+        ceiling to declare. See that method for the ownership rules.
+        """
+        async with Checkpointers.open_loop_affine(config, owner="unscoped") as cp:
+            yield cp
+
+    @staticmethod
+    @asynccontextmanager
+    async def open_loop_affine(
+        config: Any,
+        *,
+        owner: str = "unscoped",
+        max_size: int | None = None,
+    ) -> AsyncIterator[Any | None]:
+        """Yield a checkpointer whose resources belong to the calling event loop.
+
         Server-surface counterpart of :meth:`open_sqlite`: honors
         ``agent.protocols.durability.checkpointer`` (which inherits
         ``persistence.default_backend``), so a deployment that asks for
         ``sqlite`` **or** ``postgresql`` gets thread state that survives across
         turns, pool workers and restarts.
 
-        The PostgreSQL branch builds an ``AsyncPostgresSaver`` on nano's shared
-        checkpoints pool so every worker and every restart sees the same
-        threads — that is what makes ``conversation_key`` continuity (and
-        recovery from an executor restart) work on this surface. Setup runs
-        once per process under nano's advisory lock, so parallel workers cannot
-        race LangGraph's DDL. Failure is degraded, not fatal: a warning is
-        logged and ``None`` is yielded.
+        PostgreSQL builds a **private** ``AsyncConnectionPool`` on the calling
+        loop and closes it on exit. A psycopg async pool binds its internal
+        asyncio primitives (lock, queue, scheduler, worker tasks) to the loop
+        that opens it, so a pool shared across loops deadlocks or times out —
+        and every flowjet pool worker owns a private loop. Per-loop ownership is
+        therefore the only correct shape here; nano's process-wide singleton
+        pool is deliberately not used.
+
+        Thread *state* is still shared: every pool points at the same
+        ``checkpoints`` database, so ``conversation_key`` continuity and
+        recovery from an executor restart keep working. LangGraph schema setup
+        stays process-once under nano's advisory lock, so parallel workers
+        cannot race the DDL. Failure is degraded, not fatal: a warning is logged
+        and ``None`` is yielded.
         """
         try:
             backend = str(config.resolve_checkpointer_backend()).strip().lower()
@@ -109,18 +138,24 @@ class Checkpointers:
 
         if backend == "postgresql":
             try:
-                saver = await _connect_postgres(config)
+                pool, saver = await _open_loop_affine_postgres(
+                    config, owner=owner, max_size=max_size
+                )
             except Exception:  # noqa: BLE001 - persistence is degraded, not fatal
                 logger.warning(
-                    "PostgreSQL checkpointer unavailable; thread state will not "
-                    "persist across turns",
+                    "PostgreSQL checkpointer unavailable (owner=%s); thread state "
+                    "will not persist across turns",
+                    owner,
                     exc_info=True,
                 )
                 yield None
                 return
-            # The pool is a process-wide singleton shared by every worker:
-            # closing it here would break the next turn.
-            yield saver
+            try:
+                yield saver
+            finally:
+                # Closing before the owning loop goes away is what keeps the
+                # pool's loop-bound waiters from outliving it.
+                await _close_pool(pool, owner=owner)
             return
 
         if backend != "sqlite":
@@ -146,26 +181,106 @@ class Checkpointers:
             await saver.conn.close()
 
 
-async def _connect_postgres(config: Any) -> Any:
-    """Open an ``AsyncPostgresSaver`` on nano's shared checkpoints pool.
+def _checkpoints_pool_ceiling(config: Any) -> int:
+    """Configured per-process ceiling for the ``checkpoints`` pool."""
+    try:
+        from soothe_nano.persistence.postgres_pool_registry import PostgresPoolRegistry
 
-    ``resolve_checkpointer`` returns ``(None, pool)`` for PostgreSQL: the
-    saver is built from that pool (not from a DSN), and the pool must be
-    opened explicitly before use.
+        return int(PostgresPoolRegistry.resolve_checkpoints_pool_size(config))
+    except Exception:  # noqa: BLE001 - older nano / unknown config shape
+        return 1
+
+
+def derive_owner_pool_max_size(config: Any, *, owners: int) -> int:
+    """Split the process ceiling across the loops that own a pool.
+
+    ``owners`` counts every loop that may hold a checkpointer pool: the pool
+    workers plus the server-loop session handle. The sum of the per-owner
+    ceilings therefore stays within the configured ceiling.
+    """
+    ceiling = max(1, _checkpoints_pool_ceiling(config))
+    if owners <= 1:
+        return ceiling
+    return max(1, -(-ceiling // owners))
+
+
+def _effective_pool_max_size(config: Any, max_size: int | None) -> int:
+    """Clamp a requested per-owner ceiling to the configured process ceiling."""
+    ceiling = max(1, _checkpoints_pool_ceiling(config))
+    if max_size is None or max_size <= 0:
+        return ceiling
+    if max_size > ceiling:
+        logger.warning(
+            "checkpointer pool max_size %d exceeds the configured checkpoints ceiling %d; clamping",
+            max_size,
+            ceiling,
+        )
+        return ceiling
+    return max_size
+
+
+def _ensure_databases_once(config: Any) -> None:
+    """Provision the declared databases once per process (idempotent)."""
+    global _databases_ready
+
+    if _databases_ready:
+        return
+    with _databases_lock:
+        if _databases_ready:
+            return
+        from soothe_nano.persistence.postgres_provisioning import PostgresProvisioning
+
+        PostgresProvisioning.ensure_databases(config)
+        _databases_ready = True
+
+
+async def _open_loop_affine_postgres(
+    config: Any,
+    *,
+    owner: str,
+    max_size: int | None,
+) -> tuple[Any, Any]:
+    """Build and open a private checkpoints pool on the calling event loop.
+
+    Returns ``(pool, saver)``. The caller owns ``pool`` and must close it.
     """
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from psycopg_pool import AsyncConnectionPool
+    from soothe_nano.persistence.postgres_pool_lifecycle import PostgresPoolLifecycle
     from soothe_nano.utils.serde import create_soothe_serde
 
-    result = resolve_checkpointer(config)
-    pool = result[1] if isinstance(result, tuple) else None
-    if pool is None:
-        raise RuntimeError("PostgreSQL checkpointer pool unresolved")
-
+    _ensure_databases_once(config)
+    dsn = config.resolve_postgres_dsn_for_database("checkpoints")
+    effective = _effective_pool_max_size(config, max_size)
+    pool_kwargs: dict[str, Any] = {
+        "max_size": effective,
+        "open": False,
+        **PostgresPoolLifecycle.timing_from_config(config, max_size=effective),
+    }
+    pool = AsyncConnectionPool(dsn, **PostgresPoolLifecycle.apply_row_factory(pool_kwargs))
     await pool.open()
-    saver = AsyncPostgresSaver(pool, serde=create_soothe_serde())
-    await _setup_postgres(pool, saver)
-    logger.debug("PostgreSQL checkpointer ready (shared pool)")
-    return saver
+    try:
+        saver = AsyncPostgresSaver(pool, serde=create_soothe_serde())
+        await _setup_postgres(pool, saver)
+    except BaseException:
+        await _close_pool(pool, owner=owner)
+        raise
+    logger.debug(
+        "PostgreSQL checkpointer ready (loop-affine pool owner=%s max_size=%d)",
+        owner,
+        effective,
+    )
+    return pool, saver
+
+
+async def _close_pool(pool: Any, *, owner: str) -> None:
+    """Close a loop-affine pool; never raise into the turn teardown path."""
+    try:
+        from soothe_nano.persistence.postgres_pool_lifecycle import PostgresPoolLifecycle
+
+        await PostgresPoolLifecycle.close(pool, label=f"checkpointer:{owner}")
+    except Exception:  # noqa: BLE001 - teardown must not mask the real error
+        logger.debug("checkpointer pool close failed (owner=%s)", owner, exc_info=True)
 
 
 async def _setup_postgres(pool: Any, saver: Any) -> None:
@@ -218,4 +333,9 @@ async def _connect_sqlite(db_path: str) -> Any:
     return checkpointer
 
 
-__all__ = ["Checkpointers", "Workspaces", "checkpointer_policy_enabled"]
+__all__ = [
+    "Checkpointers",
+    "Workspaces",
+    "checkpointer_policy_enabled",
+    "derive_owner_pool_max_size",
+]

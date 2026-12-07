@@ -8,6 +8,7 @@ import contextvars
 import logging
 import queue
 import threading
+import time
 import traceback
 from collections.abc import AsyncIterator
 from concurrent.futures import Future
@@ -40,6 +41,14 @@ class PoolSettings:
     event_enqueue_timeout_seconds: float = 5.0
     control_enqueue_timeout_seconds: float = 60.0
     response_queue_maxsize: int = 200
+    #: Supervisor-side liveness budget: no frame from the worker for this long
+    #: fails the run and recycles the worker. 0 disables the guard.
+    response_stall_timeout_seconds: float = 900.0
+    #: Grace period for a cancelled worker to emit its terminal frame before
+    #: the supervisor recycles it and fails the run as cancelled.
+    cancel_ack_timeout_seconds: float = 30.0
+    #: Bound for joining a worker thread during reaping / recycling.
+    dead_worker_join_timeout_seconds: float = 5.0
 
 
 @dataclass(slots=True)
@@ -51,6 +60,7 @@ class PoolMetrics:
     requests_completed: int
     ready_timeouts: int
     events_dropped: int
+    stalled_runs: int
 
 
 class WorkerStatus(StrEnum):
@@ -335,6 +345,7 @@ class ThreadPool:
         self._next_index = 0
         self._requests_completed = 0
         self._ready_timeouts = 0
+        self._stalled_runs = 0
         self._events_dropped = [0]
 
     @property
@@ -360,6 +371,7 @@ class ThreadPool:
             requests_completed=self._requests_completed,
             ready_timeouts=self._ready_timeouts,
             events_dropped=self._events_dropped[0],
+            stalled_runs=self._stalled_runs,
         )
 
     async def start(self) -> None:
@@ -553,11 +565,51 @@ class ThreadPool:
         terminal_received = False
         worker_ready = False
         mark_idle = True
+        recycled = False
+        cancel_deadline: float | None = None
+        stall_budget = self._settings.response_stall_timeout_seconds
         try:
             while not terminal_received:
-                msg_type, payload = await response_queue.get()
+                timeout: float | None = stall_budget if stall_budget > 0 else None
+                if cancel_deadline is not None:
+                    remaining = cancel_deadline - time.monotonic()
+                    timeout = remaining if timeout is None else min(timeout, remaining)
+                try:
+                    if timeout is None:
+                        msg_type, payload = await response_queue.get()
+                    else:
+                        msg_type, payload = await asyncio.wait_for(
+                            response_queue.get(), timeout=max(0.0, timeout)
+                        )
+                except TimeoutError:
+                    # The supervisor loop is healthy, so this is the only place
+                    # a blocked worker can be detected: nothing on the worker's
+                    # own loop can run while it is stuck in an await.
+                    await self._recycle_worker(
+                        worker,
+                        reason="stalled" if cancel_deadline is None else "cancel-unacknowledged",
+                    )
+                    recycled = True
+                    mark_idle = False
+                    terminal_received = True
+                    if cancel_deadline is None:
+                        self._stalled_runs += 1
+                        yield RunFailed(
+                            message=(
+                                f"worker {worker.worker_id} produced no frame for "
+                                f"{stall_budget:.0f}s"
+                            ),
+                            code="worker_stalled",
+                        )
+                    else:
+                        yield RunFailed(message="cancelled", code="cancelled")
+                    continue
                 if msg_type == "event":
                     yield payload  # type: ignore[misc]
+                elif msg_type == "cancel_requested":
+                    # Cancellation is cooperative; give the worker a bounded
+                    # window to emit its terminal frame, then enforce it.
+                    cancel_deadline = time.monotonic() + self._settings.cancel_ack_timeout_seconds
                 elif msg_type == "done":
                     terminal_received = True
                 elif msg_type == "cancelled":
@@ -570,7 +622,7 @@ class ThreadPool:
                     worker_ready = True
         finally:
             worker.status = WorkerStatus.CLEANING_UP
-            if not worker_ready:
+            if not recycled and not worker_ready:
                 if not terminal_received:
                     worker.cancel_event.set()
                 try:
@@ -590,8 +642,35 @@ class ThreadPool:
                         req.run_id,
                     )
             await self._release_worker(
-                worker, req, request_id, mark_idle=mark_idle and worker_ready
+                worker,
+                req,
+                request_id,
+                mark_idle=mark_idle and worker_ready and not recycled,
             )
+
+    async def _recycle_worker(self, worker: WorkerState, *, reason: str) -> None:
+        """Take a worker out of service and stop waiting on it.
+
+        Sets both stop signals, poisons the request queue and joins the thread
+        with a bounded timeout. A worker blocked inside an await will not read
+        the queue, so the join may time out; the worker is marked dead either
+        way and never returns to the idle pool.
+        """
+        worker.cancel_event.set()
+        worker.stop_event.set()
+        with contextlib.suppress(queue.Full):
+            worker.request_queue.put(_POISON)
+        join_timeout = self._settings.dead_worker_join_timeout_seconds
+        if join_timeout > 0:
+            await asyncio.to_thread(worker.thread.join, join_timeout)
+        worker.mark_dead()
+        logger.error(
+            "ThreadPool: recycled worker=%s run=%s reason=%s joined=%s",
+            worker.worker_id,
+            worker.run_id,
+            reason,
+            not worker.thread.is_alive(),
+        )
 
     async def _health_watchdog(self) -> None:
         while self._running:
@@ -608,6 +687,11 @@ class ThreadPool:
                 if not w.is_alive() or w.status == WorkerStatus.DEAD:
                     dead.append(w)
             for w in dead:
+                # Join before dropping: a registry entry must not outlive the
+                # thread (and the loop-bound pool waiters it may still hold).
+                join_timeout = self._settings.dead_worker_join_timeout_seconds
+                if join_timeout > 0:
+                    await asyncio.to_thread(w.thread.join, join_timeout)
                 self._workers.pop(w.worker_id, None)
                 if w.session:
                     self._session_to_worker.pop(w.session, None)
@@ -640,6 +724,7 @@ class ThreadPool:
         if worker is None:
             return False
         worker.cancel_event.set()
+        self._notify_cancel(worker)
         return True
 
     def cancel_session(self, session: str) -> bool:
@@ -650,4 +735,20 @@ class ThreadPool:
         if worker is None:
             return False
         worker.cancel_event.set()
+        self._notify_cancel(worker)
         return True
+
+    def _notify_cancel(self, worker: WorkerState) -> None:
+        """Tell the waiting ``submit`` that a cancel was requested.
+
+        The event alone is invisible to a supervisor blocked on the response
+        queue, so the acknowledgement window would never start. Best-effort: a
+        full queue still leaves the stall guard as the backstop.
+        """
+        if not worker.request_id:
+            return
+        pending = self._pending.get(worker.request_id)
+        if pending is None:
+            return
+        with contextlib.suppress(asyncio.QueueFull):
+            pending.put_nowait(("cancel_requested", None))

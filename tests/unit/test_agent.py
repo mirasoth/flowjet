@@ -94,42 +94,107 @@ async def test_open_honors_config_backend_sqlite(
     assert db_path.parent.exists()
 
 
-@pytest.mark.asyncio
-async def test_open_uses_shared_pool_for_postgresql(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """PostgreSQL is wired server-side: an AsyncPostgresSaver on the shared pool."""
-    import flowjet.core.agent.workspace as workspace_mod
-    from flowjet.core.agent.workspace import Checkpointers
+class _FakePool:
+    """Records which loop opened it and whether it was closed."""
 
-    class FakePool:
-        def __init__(self) -> None:
-            self.opened = False
+    instances: list[_FakePool] = []
 
-        async def open(self) -> None:
-            self.opened = True
+    def __init__(self, dsn: str, **kwargs: object) -> None:
+        self.dsn = dsn
+        self.kwargs = kwargs
+        self.opened = False
+        self.closed = False
+        self.open_loop: object | None = None
+        type(self).instances.append(self)
 
-    pool = FakePool()
-    monkeypatch.setattr(workspace_mod, "resolve_checkpointer", lambda _cfg: (None, pool))
-    setups: list[object] = []
+    async def open(self) -> None:
+        import asyncio
 
-    async def fake_setup(cfg: object, saver: object) -> object:
-        setups.append(saver)
-        return saver
+        self.opened = True
+        self.open_loop = asyncio.get_running_loop()
 
-    monkeypatch.setattr(workspace_mod, "_setup_postgres", fake_setup)
+    async def close(self) -> None:
+        self.closed = True
 
+
+@pytest.fixture
+def fake_pool(monkeypatch: pytest.MonkeyPatch) -> list[_FakePool]:
+    """Install a recording pool and reset its instance log.
+
+    langgraph's postgres package subscripts ``AsyncConnectionPool`` at import
+    time, so it must be imported before the class is replaced.
+    """
+    import langgraph.checkpoint.postgres.aio  # noqa: F401
+
+    _FakePool.instances = []
+    monkeypatch.setattr("psycopg_pool.AsyncConnectionPool", _FakePool)
+    return _FakePool.instances
+
+
+def _postgres_config() -> object:
     cfg = SootheConfig()
-    cfg = cfg.model_copy(
+    return cfg.model_copy(
         update={
             "persistence": cfg.persistence.model_copy(update={"default_backend": "postgresql"}),
         }
     )
-    async with Checkpointers.open(cfg) as cp:
+
+
+@pytest.mark.asyncio
+async def test_open_builds_loop_affine_pool_for_postgresql(
+    monkeypatch: pytest.MonkeyPatch, fake_pool: list[_FakePool]
+) -> None:
+    """PostgreSQL gets a private pool on the calling loop — never a singleton."""
+    import asyncio
+
+    import flowjet.core.agent.workspace as workspace_mod
+    from flowjet.core.agent.workspace import Checkpointers
+
+    setups: list[object] = []
+
+    async def fake_setup(_pool: object, saver: object) -> None:
+        setups.append(saver)
+
+    monkeypatch.setattr(workspace_mod, "_ensure_databases_once", lambda _cfg: None)
+    monkeypatch.setattr(workspace_mod, "_setup_postgres", fake_setup)
+
+    def boom(_cfg: object) -> object:  # the singleton path must stay unused
+        raise AssertionError("resolve_checkpointer must not be used for PostgreSQL")
+
+    monkeypatch.setattr(workspace_mod, "resolve_checkpointer", boom)
+
+    async with Checkpointers.open_loop_affine(
+        _postgres_config(), owner="worker:test", max_size=2
+    ) as cp:
         assert cp is not None
         assert type(cp).__name__ == "AsyncPostgresSaver"
-    assert pool.opened is True
+        pool = fake_pool[0]
+        assert pool.kwargs["max_size"] == 2
+        assert pool.kwargs["open"] is False
+        assert pool.opened is True
+        assert pool.open_loop is asyncio.get_running_loop()
+
     assert len(setups) == 1
+    assert fake_pool[0].closed is True
+
+
+@pytest.mark.asyncio
+async def test_open_closes_pool_when_setup_fails(
+    monkeypatch: pytest.MonkeyPatch, fake_pool: list[_FakePool]
+) -> None:
+    """A setup failure must not leak the pool it just opened."""
+    import flowjet.core.agent.workspace as workspace_mod
+    from flowjet.core.agent.workspace import Checkpointers
+
+    async def failing_setup(_pool: object, _saver: object) -> None:
+        raise RuntimeError("schema bootstrap failed")
+
+    monkeypatch.setattr(workspace_mod, "_ensure_databases_once", lambda _cfg: None)
+    monkeypatch.setattr(workspace_mod, "_setup_postgres", failing_setup)
+
+    async with Checkpointers.open_loop_affine(_postgres_config(), owner="worker:test") as cp:
+        assert cp is None
+    assert fake_pool[0].closed is True
 
 
 @pytest.mark.asyncio
@@ -143,15 +208,34 @@ async def test_open_degrades_to_none_when_postgres_unavailable(
     def boom(_cfg: object) -> object:
         raise RuntimeError("pool unavailable")
 
-    monkeypatch.setattr(workspace_mod, "resolve_checkpointer", boom)
-    cfg = SootheConfig()
-    cfg = cfg.model_copy(
-        update={
-            "persistence": cfg.persistence.model_copy(update={"default_backend": "postgresql"}),
-        }
-    )
-    async with Checkpointers.open(cfg) as cp:
+    monkeypatch.setattr(workspace_mod, "_ensure_databases_once", boom)
+    async with Checkpointers.open(_postgres_config()) as cp:
         assert cp is None
+
+
+def test_derive_owner_pool_max_size_splits_the_ceiling() -> None:
+    from flowjet.core.agent.workspace import derive_owner_pool_max_size
+
+    cfg = _postgres_config()
+    ceiling = cfg.persistence.postgres.checkpoints_pool_size
+    assert derive_owner_pool_max_size(cfg, owners=1) == ceiling
+    per_owner = derive_owner_pool_max_size(cfg, owners=ceiling + 1)
+    assert per_owner == 1
+    assert per_owner * (ceiling + 1) >= ceiling
+    mid = derive_owner_pool_max_size(cfg, owners=9)
+    assert 1 <= mid <= ceiling
+    assert mid * 9 >= ceiling
+
+
+def test_effective_pool_max_size_clamps_to_the_ceiling() -> None:
+    from flowjet.core.agent.workspace import _effective_pool_max_size
+
+    cfg = _postgres_config()
+    ceiling = cfg.persistence.postgres.checkpoints_pool_size
+    assert _effective_pool_max_size(cfg, None) == ceiling
+    assert _effective_pool_max_size(cfg, 0) == ceiling
+    assert _effective_pool_max_size(cfg, 1) == 1
+    assert _effective_pool_max_size(cfg, ceiling + 100) == ceiling
 
 
 @pytest.mark.asyncio

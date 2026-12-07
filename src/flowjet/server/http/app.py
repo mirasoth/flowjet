@@ -48,6 +48,7 @@ def build_backend(settings: Settings) -> RuntimeBackend:
         allow_external_workspace=settings.allow_external_workspace,
         pool_settings=settings.pool_settings(),
         checkpointer_policy=settings.server_checkpointer,
+        checkpointer_pool_max_size=settings.checkpointer_pool_max_size or None,
         watched_subdirs=settings.workspace_watched_subdirs_list(),
         sandbox_mode=settings.sandbox_mode,
     )

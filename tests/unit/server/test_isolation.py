@@ -374,3 +374,115 @@ def test_worker_error_event_preserves_cause() -> None:
     assert event.message == "worker error"
     assert event.exc_type is None
     assert event.traceback is None
+
+
+# --- Turn liveness: stall guard, enforced cancel, dead-worker join ---------
+
+
+class _BlockingAdapter:
+    """Adapter whose run never finishes; optionally ignores cancellation."""
+
+    def __init__(self, *, ignore_cancel: bool = False) -> None:
+        self._ignore_cancel = ignore_cancel
+        self.cleaned = False
+
+    async def astream(self, req: IsolatedRunRequest):
+        yield RunStarted(run_id=req.run_id, model=req.model, session=req.session)
+        while True:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                if not self._ignore_cancel:
+                    raise
+                # Simulate a worker whose loop cannot be interrupted.
+                continue
+
+    def prepare_for_request(self) -> None:
+        return None
+
+    async def cleanup(self) -> None:
+        self.cleaned = True
+
+
+def _liveness_settings(**overrides: object) -> PoolSettings:
+    base: dict[str, object] = {
+        "min_size": 1,
+        "max_size": 1,
+        "response_stall_timeout_seconds": 0.2,
+        "cancel_ack_timeout_seconds": 0.2,
+        "dead_worker_join_timeout_seconds": 0.05,
+        "ready_timeout_seconds": 0.2,
+    }
+    base.update(overrides)
+    return PoolSettings(**base)  # type: ignore[arg-type]
+
+
+def _request(tmp_path: Path) -> IsolatedRunRequest:
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    return IsolatedRunRequest(
+        run_id="resp_live",
+        session="fj-live",
+        input_text="hello",
+        model="default",
+        workspace=ws,
+    )
+
+
+@pytest.mark.asyncio
+async def test_stall_guard_fails_the_run(tmp_path: Path):
+    """A worker that stops emitting must produce a terminal event."""
+    pool = ThreadPool(lambda: _BlockingAdapter(), _liveness_settings())
+    await pool.start()
+    try:
+        events = [e async for e in pool.submit(_request(tmp_path))]
+        assert isinstance(events[0], RunStarted)
+        assert isinstance(events[-1], RunFailed)
+        assert events[-1].code == "worker_stalled"
+        assert pool.metrics().stalled_runs == 1
+    finally:
+        await pool.shutdown(timeout=0.05)
+
+
+@pytest.mark.asyncio
+async def test_cancel_is_enforced_when_worker_ignores_it(tmp_path: Path):
+    """Cancellation must terminate the run even if the worker cannot react."""
+    pool = ThreadPool(
+        lambda: _BlockingAdapter(ignore_cancel=True),
+        _liveness_settings(response_stall_timeout_seconds=30.0),
+    )
+    await pool.start()
+    req = _request(tmp_path)
+    try:
+        events: list[object] = []
+
+        async def consume() -> None:
+            async for event in pool.submit(req):
+                events.append(event)
+                if isinstance(event, RunStarted):
+                    pool.cancel_run(req.run_id)
+
+        await asyncio.wait_for(consume(), timeout=5.0)
+        assert isinstance(events[-1], RunFailed)
+        assert events[-1].code == "cancelled"  # type: ignore[attr-defined]
+    finally:
+        await pool.shutdown(timeout=0.05)
+
+
+@pytest.mark.asyncio
+async def test_reap_joins_dead_workers():
+    """A reaped worker must not leave a live thread behind."""
+    from flowjet.core.runtime.isolation.pool import _POISON
+
+    pool = ThreadPool(FakeAgentAdapter, PoolSettings(min_size=1, max_size=1))
+    await pool.start()
+    worker = next(iter(pool._workers.values()))
+    worker.stop_event.set()
+    worker.request_queue.put(_POISON)
+    worker.thread.join(timeout=2.0)
+    assert not worker.thread.is_alive()
+
+    await pool._reap_dead_workers()
+    assert worker.worker_id not in pool._workers
+    assert not worker.thread.is_alive()
+    await pool.shutdown(timeout=0.05)
