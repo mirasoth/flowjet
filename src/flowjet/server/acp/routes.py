@@ -1,28 +1,28 @@
 """FastAPI WebSocket route exposing the ACP server at ``/acp``.
 
-Mounts an :class:`acp.http.server.AcpServer` whose agent factory bridges to the
-flowjet ``RuntimeBackend``.  Other ACP clients connect via
+Mounts a :class:`~flowjet.server.acp.connection.FlowJetAcpServer` whose agent
+factory bridges to the flowjet ``RuntimeBackend``.  Other ACP clients connect via
 ``ws://host:port/acp`` and drive the same nano-backed runtime used by the
 OpenAI-compatible Responses API.
 
-The route is a thin ASGI bridge: on WebSocket upgrade it delegates to
-:func:`acp.ws.server.handle_asgi_websocket`, which pumps JSON-RPC text frames
-both directions and tears the connection down on disconnect.
+The route is a thin bridge: on WebSocket upgrade it delegates to the owned
+connection seam, which pumps JSON-RPC text frames both directions and tears the
+connection down on disconnect.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, WebSocket
 
 if TYPE_CHECKING:
-    from acp.http.server import AcpServer
+    from flowjet.server.acp.connection import FlowJetAcpServer
 
 __all__ = ["create_acp_router"]
 
 
-def create_acp_router(acp_server: AcpServer, *, api_key: str | None = None) -> APIRouter:
+def create_acp_router(acp_server: FlowJetAcpServer, *, api_key: str | None = None) -> APIRouter:
     """Build a FastAPI router with the ``/acp`` WebSocket endpoint."""
 
     router = APIRouter(tags=["acp"])
@@ -31,12 +31,9 @@ def create_acp_router(acp_server: AcpServer, *, api_key: str | None = None) -> A
     async def acp_websocket(websocket: WebSocket) -> None:
         """Bridge a WebSocket connection to the ACP server.
 
-        The ACP WebSocket handler is a raw ASGI callable; we pass through the
-        Starlette/FastAPI scope, receive, and send callables so the ACP SDK
-        owns the full JSON-RPC frame pump.
+        The owned connection seam drives the SDK's JSON-RPC frame pump over the
+        Starlette/FastAPI WebSocket.
         """
-        from acp.ws.server import handle_asgi_websocket
-
         # Lazy: ``flowjet.server.http.__init__`` imports the app, so importing
         # the auth module at package-import time closes an import cycle.
         from flowjet.server.http.auth import verify_bearer
@@ -49,11 +46,6 @@ def create_acp_router(acp_server: AcpServer, *, api_key: str | None = None) -> A
             await websocket.close(code=1008)
             return
 
-        await handle_asgi_websocket(
-            acp_server,
-            cast("dict[str, Any]", websocket.scope),
-            websocket.receive,
-            websocket.send,
-        )
+        await acp_server.handle_websocket(websocket)
 
     return router

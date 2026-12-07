@@ -11,28 +11,15 @@ is implemented, and everything unsupported is rejected loudly.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import re
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from acp.exceptions import RequestError
-from acp.helpers import (
-    embedded_text_resource,
-    plan_entry,
-    resource_block,
-    start_tool_call,
-    text_block,
-    update_agent_message,
-    update_agent_message_text,
-    update_agent_thought,
-    update_agent_thought_text,
-    update_available_commands,
-    update_current_mode,
-    update_plan,
-    update_tool_call,
-    update_user_message,
-)
 from acp.meta import PROTOCOL_VERSION
 
 from flowjet.core.events import (
@@ -44,14 +31,37 @@ from flowjet.core.events import (
     RunFailed,
     RunRequest,
     RunStarted,
+    RuntimeEvent,
     ToolCompleted,
     ToolStarted,
     UsageInfo,
 )
 from flowjet.core.ids import new_acp_id, new_message_id, short_hex
 from flowjet.core.protocol import RuntimeBackend
-from flowjet.core.sessions import HistoryEntry, SessionRecord, SessionStore
+from flowjet.core.sessions import (
+    HistoryEntry,
+    SessionRecord,
+    SessionStore,
+    SessionStoreDegradedError,
+)
 from flowjet.server import __version__ as flowjet_version
+from flowjet.server.acp.helpers import (
+    embedded_text_resource,
+    plan_entry,
+    resource_block,
+    start_tool_call,
+    text_block,
+    tool_content,
+    update_agent_message,
+    update_agent_message_text,
+    update_agent_thought,
+    update_agent_thought_text,
+    update_available_commands,
+    update_current_mode,
+    update_plan,
+    update_tool_call,
+    update_user_message,
+)
 from flowjet.server.acp.session import SessionRegistry, SessionState
 from flowjet.server.clarification import (
     CLARIFICATION_URI_PREFIX,
@@ -74,6 +84,49 @@ _CONFIG_ID = "clarification_format"
 _CONFIG_VALUES = ("markdown", "json", "both")
 _TITLE_LIMIT = 72
 _EXTENSION_NAMESPACE = "flowjet/"
+_TOOL_STATUSES = ("pending", "in_progress", "completed", "failed")
+# langgraph routes ``Command(resume=...)`` by interrupt id only when every key
+# is one of its xxh3-128 ids; any other dict is handed to the single pending
+# interrupt verbatim, and the host reads a value without ``decisions`` as
+# "approve everything". Must match ``langgraph.pregel._utils.is_xxh3_128_hexdigest``.
+_INTERRUPT_ID = re.compile(r"[0-9a-f]{32}")
+
+
+class _ReplayIds:
+    """Stable ids for replayed tool calls that were persisted without one.
+
+    Synthetic ids are minted once per replayed call and handed out again to
+    the result that follows it, so a client can correlate the pair.
+    """
+
+    def __init__(self) -> None:
+        self._pending: list[str] = []
+        self._last = ""
+
+    def for_call(self) -> str:
+        self._last = short_hex()
+        self._pending.append(self._last)
+        return self._last
+
+    def for_result(self) -> str:
+        return self._pending.pop(0) if self._pending else self._last or short_hex()
+
+
+@contextlib.asynccontextmanager
+async def _closing(stream: AsyncIterator[RuntimeEvent]) -> AsyncIterator[None]:
+    """Close a run stream when it is left unfinished.
+
+    Runtime streams are async generators, whose ``aclose`` runs the backend's
+    workspace commit and releases its admission slot. Closing here, on the
+    paths that stop reading early, makes that happen before the next run
+    starts instead of at garbage-collection time.
+    """
+    aclose = getattr(stream, "aclose", None)
+    try:
+        yield
+    finally:
+        if aclose is not None:
+            await aclose()
 
 
 def _extract_prompt_text(prompt: list[Any]) -> str:
@@ -560,17 +613,22 @@ class FlowJetAcpAgent:
                 title=record.title,
             )
         else:
-            state.cwd = record.cwd or cwd
+            # The persisted workspace wins over a blank client cwd.
+            state.cwd = record.cwd or _clean_cwd(cwd)
         await self._establish(state)
+        replay_ids = _ReplayIds()
         for entry in await store.read_history(session_id):
-            update = self._history_update(entry, state)
+            update = self._history_update(entry, state, replay_ids)
             if update is not None:
                 await self._emit(state, update)
         return LoadSessionResponse(
             modes=self._modes(state), config_options=self._config_options(state)
         )
 
-    def _history_update(self, entry: HistoryEntry, state: SessionState) -> Any:
+    def _history_update(
+        self, entry: HistoryEntry, state: SessionState, replay_ids: _ReplayIds
+    ) -> Any:
+        """Project one persisted entry; emit only what the record carries."""
         if entry.kind == "user" and entry.text:
             return self._chunk(update_user_message(text_block(entry.text)), state)
         if entry.kind == "agent" and entry.text:
@@ -579,19 +637,22 @@ class FlowJetAcpAgent:
             return self._chunk(update_agent_thought_text(entry.text), state)
         if entry.kind == "tool_call":
             return start_tool_call(
-                tool_call_id=entry.tool_call_id or short_hex(),
+                tool_call_id=entry.tool_call_id or replay_ids.for_call(),
                 title=entry.title or "tool",
-                status="completed",
+                raw_input=entry.raw_input,
             )
         if entry.kind == "tool_result":
+            # A result without its own id follows the calls in order, so pair
+            # it with the next synthetic id instead of minting an unrelated one.
+            call_id = entry.tool_call_id or replay_ids.for_result()
+            content = None
+            if entry.raw_output is None and entry.text:
+                content = [tool_content(text_block(entry.text))]
+            status = entry.status if entry.status in _TOOL_STATUSES else None
             return update_tool_call(
-                tool_call_id=entry.tool_call_id or short_hex(),
-                status=cast(
-                    "Literal['pending', 'in_progress', 'completed', 'failed']",
-                    entry.status
-                    if entry.status in ("pending", "in_progress", "completed", "failed")
-                    else "completed",
-                ),
+                tool_call_id=call_id,
+                status=cast("Literal['pending', 'in_progress', 'completed', 'failed']", status),
+                content=content,
                 raw_output=entry.raw_output,
             )
         return None
@@ -602,7 +663,14 @@ class FlowJetAcpAgent:
         from acp.schema import ListSessionsResponse, SessionInfo
 
         store = await self._require_store()
-        page = await store.list_sessions(cwd=cwd, cursor=cursor, limit=self._session_page_size)
+        try:
+            page = await store.list_sessions(cwd=cwd, cursor=cursor, limit=self._session_page_size)
+        except SessionStoreDegradedError as exc:
+            # The ordering behind this cursor is gone (the checkpointer dropped
+            # out mid-pagination); say so instead of switching cursor algebras.
+            raise RequestError.internal_error(
+                {"details": str(exc), "hint": "restart listing without a cursor"}
+            ) from exc
         sessions = [
             SessionInfo(
                 session_id=record.session_id,
@@ -733,87 +801,94 @@ class FlowJetAcpAgent:
         current = request
         while True:
             pending: InterruptWaiting | None = None
-            async for event in self._backend.stream_run(current):
-                if isinstance(event, RunStarted):
-                    await self._emit(
-                        state,
-                        self._chunk(
-                            update_agent_thought_text(
-                                f"Run {event.run_id} started on {event.model}"
-                            ),
+            # Own the stream's lifetime: closing it here runs the backend's
+            # workspace commit and gate release before the resume run starts,
+            # instead of leaving them to async-generator finalization.
+            stream = self._backend.stream_run(current)
+            async with _closing(stream):
+                async for event in stream:
+                    if isinstance(event, RunStarted):
+                        await self._emit(
                             state,
-                        ),
-                    )
-                elif isinstance(event, Progress):
-                    await self._project_progress(state, event, ctx)
-                elif isinstance(event, Narration):
-                    if event.text:
-                        await self._emit(
-                            state, self._chunk(update_agent_thought_text(event.text), state)
+                            self._chunk(
+                                update_agent_thought_text(
+                                    f"Run {event.run_id} started on {event.model}"
+                                ),
+                                state,
+                            ),
                         )
-                elif isinstance(event, ToolStarted):
-                    await self._emit(
-                        state,
-                        start_tool_call(
-                            tool_call_id=event.call_id or event.tool,
-                            title=event.tool,
-                            kind=_infer_tool_kind(event.tool),  # type: ignore[arg-type]
-                            status="in_progress",
-                            locations=_tool_locations(event.args),
-                            raw_input=_tool_raw_input(event.args),
-                        ),
-                    )
-                elif isinstance(event, ToolCompleted):
-                    raw_output = None
-                    if event.detail:
-                        raw_output = {"detail": event.detail, "preview": event.preview}
-                    elif event.preview:
-                        raw_output = {"preview": event.preview}
-                    await self._emit(
-                        state,
-                        update_tool_call(
-                            tool_call_id=event.call_id or event.tool,
-                            status="completed" if event.ok else "failed",
-                            raw_output=raw_output,
-                        ),
-                    )
-                elif isinstance(event, OutputTextDelta):
-                    await self._emit(
-                        state, self._chunk(update_agent_message_text(event.delta), state)
-                    )
-                    ctx.output_text += event.delta
-                    ctx.saw_output = True
-                elif isinstance(event, InterruptWaiting):
-                    if event.questions:
-                        await self._project_clarification(state, event, ctx)
-                    elif event.interrupt_ids or event.action_requests:
-                        pending = event
-                        break
-                elif isinstance(event, RunCompleted):
-                    final = event.output_text or ""
-                    if final and not ctx.saw_output:
+                    elif isinstance(event, Progress):
+                        await self._project_progress(state, event, ctx)
+                    elif isinstance(event, Narration):
+                        if event.text:
+                            await self._emit(
+                                state, self._chunk(update_agent_thought_text(event.text), state)
+                            )
+                    elif isinstance(event, ToolStarted):
                         await self._emit(
-                            state, self._chunk(update_agent_message_text(final), state)
+                            state,
+                            start_tool_call(
+                                tool_call_id=event.call_id or event.tool,
+                                title=event.tool,
+                                kind=_infer_tool_kind(event.tool),  # type: ignore[arg-type]
+                                status="in_progress",
+                                locations=_tool_locations(event.args),
+                                raw_input=_tool_raw_input(event.args),
+                            ),
                         )
+                    elif isinstance(event, ToolCompleted):
+                        raw_output = None
+                        if event.detail:
+                            raw_output = {"detail": event.detail, "preview": event.preview}
+                        elif event.preview:
+                            raw_output = {"preview": event.preview}
+                        await self._emit(
+                            state,
+                            update_tool_call(
+                                tool_call_id=event.call_id or event.tool,
+                                status="completed" if event.ok else "failed",
+                                raw_output=raw_output,
+                            ),
+                        )
+                    elif isinstance(event, OutputTextDelta):
+                        await self._emit(
+                            state, self._chunk(update_agent_message_text(event.delta), state)
+                        )
+                        ctx.output_text += event.delta
                         ctx.saw_output = True
-                    ctx.output_text = final or ctx.output_text
-                    ctx.usage = event.usage
-                    ctx.stop_reason = "end_turn"
-                elif isinstance(event, RunFailed):
-                    if event.code == "cancelled":
-                        ctx.stop_reason = "cancelled"
-                    else:
+                    elif isinstance(event, InterruptWaiting):
+                        if event.questions:
+                            await self._project_clarification(state, event, ctx)
+                        elif event.interrupt_ids or event.action_requests:
+                            pending = event
+                            break
+                    elif isinstance(event, RunCompleted):
+                        final = event.output_text or ""
+                        if final and not ctx.saw_output:
+                            await self._emit(
+                                state, self._chunk(update_agent_message_text(final), state)
+                            )
+                            ctx.saw_output = True
+                        ctx.output_text = final or ctx.output_text
+                        ctx.usage = event.usage
                         ctx.stop_reason = "end_turn"
-                    label = (
-                        f"{event.exc_type}: {event.message}" if event.exc_type else event.message
-                    )
-                    if event.traceback:
-                        logger.error(
-                            "run failed (session=%s):\n%s", state.session_id, event.traceback
+                    elif isinstance(event, RunFailed):
+                        if event.code == "cancelled":
+                            ctx.stop_reason = "cancelled"
+                        else:
+                            ctx.stop_reason = "end_turn"
+                        label = (
+                            f"{event.exc_type}: {event.message}"
+                            if event.exc_type
+                            else event.message
                         )
-                    await self._emit(
-                        state, self._chunk(update_agent_message_text(f"Error: {label}"), state)
-                    )
+                        if event.traceback:
+                            logger.error(
+                                "run failed (session=%s):\n%s", state.session_id, event.traceback
+                            )
+                        await self._emit(
+                            state, self._chunk(update_agent_message_text(f"Error: {label}"), state)
+                        )
             if pending is None:
                 break
             decision, denied = await self._resolve_approval(state, pending)
@@ -885,7 +960,10 @@ class FlowJetAcpAgent:
         await self._maybe_elicitation(state, event)
 
     async def _maybe_elicitation(self, state: SessionState, event: InterruptWaiting) -> None:
-        if self._cap("elicitation") is None or self._client is None:
+        # Only call the form channel when the client advertised that specific
+        # sub-capability (RFC-006 §5.3: never call an unadvertised method).
+        elicitation = self._cap("elicitation")
+        if self._client is None or getattr(elicitation, "form", None) is None:
             return
         from acp.schema import ElicitationFormSessionMode, ElicitationSchema
 
@@ -902,16 +980,42 @@ class FlowJetAcpAgent:
             else:
                 await coro
         except Exception:  # noqa: BLE001
-            logger.debug("elicitation unavailable; using baseline clarification", exc_info=True)
+            logger.warning(
+                "session %s: elicitation unavailable; using baseline clarification",
+                state.session_id,
+                exc_info=True,
+            )
 
     # -- approval escalation -------------------------------------------------
 
-    async def _resolve_approval(
-        self, state: SessionState, event: InterruptWaiting
-    ) -> tuple[dict[str, Any], bool]:
+    @staticmethod
+    def _group_requests(
+        requests: list[dict[str, Any]], ids: list[str]
+    ) -> list[tuple[str, list[int]]]:
+        """Map each interrupt id to the positions of the requests it carries.
+
+        Requests record the interrupt they were suspended under; when none do
+        and the counts line up, positions pair by order. Anything else is an
+        unknown pairing, and the caller falls back to giving every interrupt
+        the full decision list.
+        """
+        every = list(range(len(requests)))
+        if len(ids) <= 1:
+            return [(ids[0] if ids else "", every)]
+        tagged: dict[str, list[int]] = {}
+        for position, request in enumerate(requests):
+            interrupt_id = str(request.get("interrupt_id") or "")
+            if interrupt_id not in ids:
+                if len(ids) == len(requests):
+                    return [(iid, [index]) for index, iid in enumerate(ids)]
+                return [(iid, every) for iid in ids]
+            tagged.setdefault(interrupt_id, []).append(position)
+        return list(tagged.items())
+
+    async def _ask_permission(self, state: SessionState, detail: dict[str, Any]) -> bool:
+        """Render one pending tool call and resolve it; never fail open."""
         from acp.schema import PermissionOption, ToolCallUpdate
 
-        detail = event.action_requests[0] if event.action_requests else {}
         tool_name = str(
             detail.get("tool") or detail.get("name") or detail.get("action_name") or "tool"
         )
@@ -928,16 +1032,23 @@ class FlowJetAcpAgent:
                 raw_input=_tool_raw_input(args),
             ),
         )
-        options = [
-            PermissionOption(option_id="approve", name="Allow once", kind="allow_once"),
-            PermissionOption(
-                option_id="approve_for_session", name="Allow for session", kind="allow_always"
-            ),
-            PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
-            PermissionOption(option_id="reject_always", name="Reject always", kind="reject_always"),
-        ]
         approved = False
-        if self._client is not None:
+        selected: str | None = None
+        policy = state.tool_policy.get(tool_name)
+        if policy is not None:
+            # An earlier session-scoped answer decides without asking again.
+            approved = policy == "allow"
+        elif self._client is not None:
+            options = [
+                PermissionOption(option_id="approve", name="Allow once", kind="allow_once"),
+                PermissionOption(
+                    option_id="approve_for_session", name="Allow for session", kind="allow_always"
+                ),
+                PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
+                PermissionOption(
+                    option_id="reject_always", name="Reject always", kind="reject_always"
+                ),
+            ]
             try:
                 coro = self._client.request_permission(
                     state.session_id,
@@ -954,28 +1065,52 @@ class FlowJetAcpAgent:
                 else:
                     response = await coro
                 outcome = getattr(response, "outcome", None)
-                selected = getattr(outcome, "option_id", None)
+                selected = getattr(outcome, "option_id", None) if outcome is not None else None
                 approved = getattr(outcome, "outcome", None) == "selected" and selected in (
                     "approve",
                     "approve_for_session",
                 )
-            except Exception:  # noqa: BLE001
-                logger.debug("permission request failed; denying by default", exc_info=True)
+            except Exception:  # noqa: BLE001 - any failure is a denial
+                logger.warning(
+                    "session %s: permission request for %s failed; denying",
+                    state.session_id,
+                    tool_name,
+                    exc_info=True,
+                )
+        if selected == "approve_for_session":
+            state.tool_policy[tool_name] = "allow"
+        elif selected == "reject_always":
+            state.tool_policy[tool_name] = "deny"
         await self._emit(
             state,
             update_tool_call(tool_call_id=call_id, status="completed" if approved else "failed"),
         )
-        expected = max(1, len(event.action_requests))
-        decisions = [{"type": "approve" if approved else "reject"} for _ in range(expected)]
-        ids = tuple(str(i) for i in event.interrupt_ids)
-        if len(ids) > 1:
-            resume: dict[str, Any] = {
-                interrupt_id: {"decisions": [{"type": "approve" if approved else "reject"}]}
-                for interrupt_id in ids
-            }
-        else:
-            resume = {"decisions": decisions}
-        return resume, not approved
+        return approved
+
+    async def _resolve_approval(
+        self, state: SessionState, event: InterruptWaiting
+    ) -> tuple[dict[str, Any], bool]:
+        """Resolve every gated action request, then build the resume payload.
+
+        Each action request is shown and decided exactly once. The payload
+        gives every interrupt at least as many decisions as it carries
+        requests: the host pads a short list with ``approve``, so an unknown
+        pairing duplicates the full list rather than guessing a shorter one.
+        """
+        requests = list(event.action_requests) or [{}]
+        ids = [str(i) for i in event.interrupt_ids if str(i)]
+        approved = [await self._ask_permission(state, detail) for detail in requests]
+        decisions = [{"type": "approve" if ok else "reject"} for ok in approved]
+        denied = not all(approved)
+        if not ids or (len(ids) == 1 and not _INTERRUPT_ID.fullmatch(ids[0])):
+            # Nothing to key by, or a single id langgraph would not route.
+            return {"decisions": decisions}, denied
+        groups = dict(self._group_requests(requests, ids))
+        resume = {
+            iid: {"decisions": [decisions[p] for p in groups.get(iid, range(len(decisions)))]}
+            for iid in ids
+        }
+        return resume, denied
 
     # -- session lifecycle ---------------------------------------------------
 
@@ -1002,7 +1137,6 @@ class FlowJetAcpAgent:
             additional_directories=tuple(additional_directories or ()),
             config_values={_CONFIG_ID: self._clarification_format},
         )
-        state.cwd = _clean_cwd(cwd)
         await self._persist(state)
         await self._establish(state)
         return ForkSessionResponse(
@@ -1034,7 +1168,11 @@ class FlowJetAcpAgent:
                 config_values=dict(record.config_values),
                 title=record.title,
             )
-        state.cwd = _clean_cwd(cwd)
+        # Attach in the client's cwd when it names one; a blank cwd must not
+        # erase the recorded workspace (and must not be persisted over it).
+        cleaned_cwd = _clean_cwd(cwd)
+        if cleaned_cwd:
+            state.cwd = cleaned_cwd
         await self._persist(state)
         await self._establish(state)
         return ResumeSessionResponse(

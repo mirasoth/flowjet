@@ -401,18 +401,23 @@ def extract_action_requests(raw: Any) -> tuple[dict[str, Any], ...]:
     Requests are passed through as dicts (any shape is accepted) and enriched
     with the aligned ``review_configs`` entry's structured fields, which are
     emitted positionally by the host. Whatever name field is available is
-    normalized to ``tool``/``name`` so consumers need not guess. Malformed
-    values yield an empty tuple rather than raising.
+    normalized to ``tool``/``name`` so consumers need not guess, and every
+    request records the ``interrupt_id`` it was suspended under so a resume
+    payload can carry exactly one decision per request to the right interrupt.
+    Malformed values yield an empty tuple rather than raising.
     """
     if not isinstance(raw, (list, tuple)):
         raw = (raw,) if raw is not None else ()
     requests: list[dict[str, Any]] = []
     for entry in raw:
         value: Any = None
+        interrupt_id: str = ""
         if hasattr(entry, "value"):
             value = getattr(entry, "value", None)
+            interrupt_id = str(getattr(entry, "id", "") or "")
         elif isinstance(entry, dict):
             value = entry.get("value")
+            interrupt_id = str(entry.get("id", "") or "")
         if not isinstance(value, dict):
             continue
         items = value.get("action_requests")
@@ -436,6 +441,8 @@ def extract_action_requests(raw: Any) -> tuple[dict[str, Any], ...]:
             if isinstance(name, str) and name.strip():
                 request.setdefault("tool", name)
                 request.setdefault("name", name)
+            if interrupt_id:
+                request.setdefault("interrupt_id", interrupt_id)
             requests.append(request)
     return tuple(requests)
 

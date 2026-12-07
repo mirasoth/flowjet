@@ -9,14 +9,48 @@ supplies conversation history and ordering; see
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
+import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 logger = logging.getLogger(__name__)
+
+#: Opaque listing-cursor prefixes. A cursor names the ordering it continues:
+#: ``ckpt:`` a checkpoint position (checkpointer-backed listing), ``sess:`` a
+#: session id (index-only listing). The two must never be swapped.
+CHECKPOINT_CURSOR_PREFIX = "ckpt:"
+INDEX_CURSOR_PREFIX = "sess:"
+
+
+class SessionStoreDegradedError(Exception):
+    """A listing cannot continue the ordering its cursor was issued under."""
+
+
+def encode_cursor(prefix: str, position: str) -> str:
+    """Tag ``position`` with the cursor algebra that produced it."""
+    return f"{prefix}{position}"
+
+
+def decode_cursor(cursor: str | None) -> tuple[str | None, str | None]:
+    """Split a listing cursor into ``(kind, position)``.
+
+    ``kind`` is ``"checkpoint"`` or ``"index"``. An untagged value is treated
+    as a checkpoint position (the format earlier builds issued); ``None``
+    yields ``(None, None)``.
+    """
+    if cursor is None:
+        return None, None
+    if cursor.startswith(INDEX_CURSOR_PREFIX):
+        return "index", cursor[len(INDEX_CURSOR_PREFIX) :]
+    if cursor.startswith(CHECKPOINT_CURSOR_PREFIX):
+        return "checkpoint", cursor[len(CHECKPOINT_CURSOR_PREFIX) :]
+    return "checkpoint", cursor
 
 
 def _utc_now() -> str:
@@ -84,9 +118,15 @@ def _record_from_dict(session_id: str, data: dict[str, Any]) -> SessionRecord | 
 class SessionIndex:
     """JSON-file registry of :class:`SessionRecord`, guarded by an asyncio lock.
 
-    Records are loaded lazily and written through on every ``upsert``; a
-    missing or malformed file degrades to an empty index rather than bricking
-    the server. Cursors are plain ``session_id`` strings (opaque to clients).
+    Records are loaded lazily and written through on every ``upsert`` —
+    atomically, via a sibling temporary file and :func:`os.replace`, so an
+    interrupted write never leaves a truncated index behind. A missing file
+    starts an empty index; a malformed one is reported and also starts empty
+    rather than bricking the server. :meth:`list` cursors are plain
+    ``session_id`` strings for this index only; the checkpointer-backed store
+    in :mod:`flowjet.core.runtime.isolation.session_store` issues tagged
+    cursors on the wire (see :func:`encode_cursor`). The lock serializes one
+    event loop, not several processes: one writer per index file.
     """
 
     def __init__(self, path: Path) -> None:
@@ -129,9 +169,31 @@ class SessionIndex:
     def _flush(self) -> None:
         if not self._dirty or self._records is None:
             return
-        payload = {sid: asdict(record) for sid, record in self._records.items()}
+        payload = json.dumps(
+            {sid: asdict(record) for sid, record in self._records.items()}, ensure_ascii=False
+        )
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        # Same-directory temp file + rename: readers see either the previous
+        # index or the complete new one, never a half-written file. A failed
+        # write keeps ``_dirty`` set and propagates, so the next close retries
+        # and the caller learns the record was not persisted.
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self._path.parent, prefix=f".{self._path.name}.", suffix=".tmp"
+        )
+        handle = None
+        try:
+            handle = os.fdopen(fd, "w", encoding="utf-8")
+            with handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self._path)
+        except BaseException:
+            if handle is None:
+                os.close(fd)  # ``fdopen`` failed before taking ownership
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
         self._dirty = False
 
     async def get(self, session_id: str) -> SessionRecord | None:
@@ -249,10 +311,15 @@ class InMemorySessionStore:
 
 
 __all__ = [
+    "CHECKPOINT_CURSOR_PREFIX",
     "HistoryEntry",
+    "INDEX_CURSOR_PREFIX",
     "InMemorySessionStore",
     "SessionIndex",
     "SessionPage",
     "SessionRecord",
     "SessionStore",
+    "SessionStoreDegradedError",
+    "decode_cursor",
+    "encode_cursor",
 ]

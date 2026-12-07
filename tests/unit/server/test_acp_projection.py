@@ -55,12 +55,18 @@ class _Scripted:
 
 class _Client:
     def __init__(
-        self, *, outcome: dict | None = None, permission_error: Exception | None = None
+        self,
+        *,
+        outcome: dict | None = None,
+        permission_error: Exception | None = None,
+        outcomes: list[dict] | None = None,
     ) -> None:
         self.updates: list[tuple[str, object]] = []
         self.permissions: list[dict] = []
         self.elicitations: list[dict] = []
         self._outcome = outcome or {"outcome": "selected", "optionId": "approve"}
+        # Per-call answers, consumed in order; the fixed outcome fills the rest.
+        self._outcomes = list(outcomes or [])
         self._permission_error = permission_error
 
     async def session_update(self, session_id: str, update, **kwargs) -> None:  # type: ignore[no-untyped-def]
@@ -72,7 +78,8 @@ class _Client:
         )
         if self._permission_error is not None:
             raise self._permission_error
-        return RequestPermissionResponse(outcome=self._outcome)
+        outcome = self._outcomes.pop(0) if self._outcomes else self._outcome
+        return RequestPermissionResponse(outcome=outcome)
 
     async def create_elicitation(self, message, mode, **kwargs):  # type: ignore[no-untyped-def]
         self.elicitations.append({"message": message, "mode": mode})
@@ -217,6 +224,134 @@ async def test_permission_timeout_is_a_rejection():
     assert response.stop_reason == "refusal"
 
 
+# langgraph only routes ``Command(resume=...)`` by interrupt id when every key
+# is one of its xxh3-128 ids; these stand in for real interrupt ids.
+_ID_A = "0123456789abcdef0123456789abcdef"
+_ID_B = "fedcba9876543210fedcba9876543210"
+
+
+def _approve(option_id: str) -> dict:
+    return {"outcome": "selected", "optionId": option_id}
+
+
+@pytest.mark.asyncio
+async def test_approval_resume_is_keyed_by_langgraph_interrupt_id():
+    escalation = InterruptWaiting(
+        interrupt_ids=(_ID_A,), action_requests=({"tool": "write_file", "interrupt_id": _ID_A},)
+    )
+    backend = _Scripted([escalation])
+    await _prompt(backend, _Client())
+    assert backend.requests[1].resume_value == {_ID_A: {"decisions": [{"type": "approve"}]}}
+
+
+@pytest.mark.asyncio
+async def test_every_action_request_is_shown_and_decided_once():
+    escalation = InterruptWaiting(
+        interrupt_ids=(_ID_A, _ID_B),
+        action_requests=(
+            {"tool": "bash", "args": {"cmd": "ls"}, "interrupt_id": _ID_A},
+            {"tool": "write_file", "interrupt_id": _ID_A},
+            {"tool": "read_file", "interrupt_id": _ID_B},
+        ),
+    )
+    backend = _Scripted([escalation], [RunCompleted(output_text="")])
+    client = _Client(outcomes=[_approve("approve"), _approve("reject"), _approve("reject")])
+    response, _ = await _prompt(backend, client)
+    # One permission prompt per gated call — never only the first of a batch.
+    assert [p["tool_call"].title for p in client.permissions] == [
+        "bash",
+        "write_file",
+        "read_file",
+    ]
+    assert len({p["tool_call"].tool_call_id for p in client.permissions}) == 3
+    # Exactly one decision per request per interrupt: the host pads a short
+    # list with "approve", so a missing decision would be a silent approval.
+    assert backend.requests[1].resume_value == {
+        _ID_A: {"decisions": [{"type": "approve"}, {"type": "reject"}]},
+        _ID_B: {"decisions": [{"type": "reject"}]},
+    }
+    assert response.stop_reason == "refusal"
+
+
+@pytest.mark.asyncio
+async def test_unknown_pairing_never_leaves_an_interrupt_short():
+    # Two interrupts, one untagged request: which interrupt it belongs to is
+    # unknown, so each gets the full decision list rather than a guess that
+    # could leave the other one to be approve-padded.
+    escalation = InterruptWaiting(
+        interrupt_ids=("untagged-a", "untagged-b"),
+        action_requests=({"tool": "bash"},),
+    )
+    backend = _Scripted([escalation], [RunCompleted(output_text="")])
+    client = _Client(outcome=_approve("reject"))
+    await _prompt(backend, client)
+    assert len(client.permissions) == 1
+    expected = {"decisions": [{"type": "reject"}]}
+    assert backend.requests[1].resume_value == {"untagged-a": expected, "untagged-b": expected}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("selected", "decision"), [("approve_for_session", "approve"), ("reject_always", "reject")]
+)
+async def test_session_scoped_permission_answers_are_remembered(selected: str, decision: str):
+    escalation = InterruptWaiting(interrupt_ids=("i1",), action_requests=({"tool": "bash"},))
+    backend = _Scripted([escalation], [escalation], [RunCompleted(output_text="")])
+    client = _Client(outcome=_approve(selected))
+    response, _ = await _prompt(backend, client)
+    # Asked once; the second gate for the same tool reuses the answer.
+    assert len(client.permissions) == 1
+    assert backend.requests[2].resume_value == {"decisions": [{"type": decision}]}
+    assert response.stop_reason == ("end_turn" if decision == "approve" else "refusal")
+
+
+@pytest.mark.asyncio
+async def test_blank_interrupt_ids_do_not_reach_the_resume_payload():
+    escalation = InterruptWaiting(interrupt_ids=("",), action_requests=({"tool": "write_file"},))
+    backend = _Scripted([escalation], [RunCompleted(output_text="")])
+    await _prompt(backend, _Client())
+    assert backend.requests[1].resume_value == {"decisions": [{"type": "approve"}]}
+
+
+class _TrackedScripted(_Scripted):
+    """Scripted backend that records when a run stream is abandoned early."""
+
+    def __init__(self, *runs: list[RuntimeEvent]) -> None:
+        super().__init__(*runs)
+        self.abandoned: list[int] = []
+        # Per run: how many earlier streams had been closed when it started.
+        self.started_after_close: list[int] = []
+
+    async def stream_run(self, request: RunRequest) -> AsyncIterator[RuntimeEvent]:
+        index = len(self.requests)
+        self.requests.append(request)
+        self.started_after_close.append(len(self.abandoned))
+        events = self._runs.pop(0) if self._runs else []
+        try:
+            for event in events:
+                yield event
+        except GeneratorExit:
+            self.abandoned.append(index)
+            raise
+
+
+@pytest.mark.asyncio
+async def test_interrupted_stream_is_closed_before_the_resume_run_starts():
+    # An approval stops the read mid-stream. The stream's cleanup (workspace
+    # commit, admission slot) must run before the resumed run asks for another.
+    escalation = InterruptWaiting(interrupt_ids=("i1",), action_requests=({"tool": "bash"},))
+    backend = _TrackedScripted(
+        [RunStarted(run_id="r1", model="default"), escalation, OutputTextDelta("unread")],
+        [RunCompleted(output_text="done")],
+    )
+    client = _Client()
+    response, _ = await _prompt(backend, client)
+    assert backend.abandoned == [0]
+    assert backend.started_after_close == [0, 1]
+    assert "unread" not in "".join(chunk.content.text for chunk in client.of("agent_message_chunk"))
+    assert response.stop_reason == "end_turn"
+
+
 @pytest.mark.asyncio
 async def test_clarification_uses_elicitation_when_advertised_and_falls_back():
     questions = (
@@ -253,7 +388,7 @@ async def test_clarification_uses_elicitation_when_advertised_and_falls_back():
 
 @pytest.mark.asyncio
 async def test_prompt_content_flattening_and_audio_rejection():
-    from acp.helpers import embedded_text_resource, resource_block
+    from flowjet.server.acp.helpers import embedded_text_resource, resource_block
 
     client = _Client()
     backend = _Scripted([RunCompleted(output_text="ok")])

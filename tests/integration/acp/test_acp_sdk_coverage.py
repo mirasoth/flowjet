@@ -34,22 +34,19 @@ from acp import (
     ElicitationCapabilities,
     ElicitationFormCapabilities,
     RequestError,
-    audio_block,
     connect_to_agent,
-    embedded_blob_resource,
-    embedded_text_resource,
-    image_block,
-    resource_block,
-    resource_link_block,
-    text_block,
 )
 from acp.schema import (
     AcpMcpServer,
     AllowedOutcome,
+    AudioContentBlock,
+    BlobResourceContents,
     ClientCapabilities,
     DeniedOutcome,
+    ImageContentBlock,
     Implementation,
     RequestPermissionResponse,
+    ResourceContentBlock,
 )
 from acp.ws.client import create_websocket_stream
 
@@ -68,7 +65,8 @@ from flowjet.core.events import (
 from flowjet.core.runtime.fake import FakeRuntimeBackend
 from flowjet.core.sessions import HistoryEntry, InMemorySessionStore, SessionRecord
 from flowjet.server.acp.agent import FlowJetAcpAgent, _extract_prompt_text
-from flowjet.server.acp.connection import FlowJetRegistry
+from flowjet.server.acp.connection import FlowJetConnectionState, FlowJetRegistry
+from flowjet.server.acp.helpers import embedded_text_resource, resource_block, text_block
 from flowjet.server.acp.session import SessionRegistry
 from flowjet.server.config import Settings
 from flowjet.server.http.app import create_app
@@ -720,9 +718,9 @@ class TestAcpSdkPrompt:
                 session_id=sid,
                 prompt=[
                     text_block("Please read "),
-                    resource_link_block(name="notes", uri="file:///notes"),
+                    ResourceContentBlock(type="resource_link", name="notes", uri="file:///notes"),
                     resource_block(embedded_text_resource(uri="file:///ctx", text="CONTEXT")),
-                    image_block(data="aGVsbG8=", mime_type="image/png"),
+                    ImageContentBlock(type="image", data="aGVsbG8=", mime_type="image/png"),
                 ],
             )
         request = backend.requests[-1]
@@ -739,7 +737,7 @@ class TestAcpSdkPrompt:
             with pytest.raises(RequestError) as exc:
                 await conn.prompt(
                     session_id=sid,
-                    prompt=[audio_block(data="AAAA", mime_type="audio/wav")],
+                    prompt=[AudioContentBlock(type="audio", data="AAAA", mime_type="audio/wav")],
                 )
         assert exc.value.code == -32602
         assert exc.value.data["reason"] == "audio_not_supported"
@@ -911,7 +909,7 @@ class TestAcpSdkPrompt:
                 prompt=[
                     text_block("inspect "),
                     resource_block(
-                        embedded_blob_resource(
+                        BlobResourceContents(
                             uri="file:///blob.bin",
                             blob="AA==",
                             mime_type="application/octet-stream",
@@ -1180,11 +1178,12 @@ class TestAcpSdkExtensionsAndAuth:
 
 
 class TestAcpSdkInternalSeams:
-    async def test_connection_registry_creates_non_multiplex_connection(self):
+    async def test_connection_registry_creates_stable_router_connection(self):
         registry = FlowJetRegistry(use_unstable_protocol=False)
         state = registry.create(lambda _client: FlowJetAcpAgent(backend=FakeRuntimeBackend()))
+        assert isinstance(state, FlowJetConnectionState)
         assert state.connection_id in registry._connections
-        assert state._multiplex is None
+        assert state._agent_conn._conn._handler._use_unstable_protocol is False
         await registry.close_all()
         assert registry._connections == {}
 
@@ -1244,7 +1243,9 @@ class TestAcpSdkInternalSeams:
             backend=FakeRuntimeBackend(), client=client, registry=SessionRegistry()
         )
         state = agent._registry.create("acp-direct", cwd="/work")
-        await agent._emit_user_blocks(state, [image_block(data="AA==", mime_type="image/png")])
+        await agent._emit_user_blocks(
+            state, [ImageContentBlock(type="image", data="AA==", mime_type="image/png")]
+        )
         assert client.kinds == []
 
     async def test_approval_without_client_denies_by_default(self):

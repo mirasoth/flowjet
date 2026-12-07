@@ -136,7 +136,11 @@ def test_extract_action_requests_skips_non_dict_entries() -> None:
             id="int-1",
         ),
     )
-    assert extract_action_requests(raw) == ({"tool": "bash", "name": "bash"},)
+    # Every request records the interrupt it was suspended under so the resume
+    # payload can carry exactly one decision per request to the right interrupt.
+    assert extract_action_requests(raw) == (
+        {"tool": "bash", "name": "bash", "interrupt_id": "int-1"},
+    )
 
 
 def test_extract_action_requests_multiple_interrupts() -> None:
@@ -144,7 +148,9 @@ def test_extract_action_requests_multiple_interrupts() -> None:
         Interrupt(value={"action_requests": [{"tool": "a"}]}, id="int-1"),
         {"value": {"action_requests": [{"tool": "b"}]}, "id": "int-2"},
     )
-    assert tuple(r["tool"] for r in extract_action_requests(raw)) == ("a", "b")
+    requests = extract_action_requests(raw)
+    assert [r["tool"] for r in requests] == ["a", "b"]
+    assert [r["interrupt_id"] for r in requests] == ["int-1", "int-2"]
 
 
 # ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "flowjet"
-version = "2.4.4"
+version = "2.5.0"
 description = "FlowJet — a fast, open agent runtime for CLI and HTTP, powered by Soothe"
 readme = "README.md"
 license = { text = "MIT" }
@@ -37,7 +37,7 @@ server = [
     "uvicorn[standard]>=0.32.0",
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
-    "agent-client-protocol[http]>=0.12.1,<1.0.0",
+    "agent-client-protocol[http]>=1.1.0,<2.0.0",
     "langchain-core>=0.3",
     # S3/MinIO workspace sync backend
     "s3fs>=2024.6",

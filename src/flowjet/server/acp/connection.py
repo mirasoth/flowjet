@@ -1,97 +1,168 @@
-"""Owned ACP connection construction seam.
+"""Owned ACP WebSocket connection seam.
 
-The SDK's :class:`acp.http.server.AcpServer` builds its
-:class:`~acp.http.server.ConnectionState` with the default (stable) protocol,
-which hides the unstable ACP methods from clients.  Flowjet needs to toggle that
-flag from the operator setting ``FLOWJET_ACP_UNSTABLE_PROTOCOL``, so we own the
-tiny construction seam: mirror the SDK's state/registry/server setup, but pass
-``use_unstable_protocol`` through to :class:`AgentSideConnection`.  Routing and
-the WebSocket/POST handlers stay entirely in the SDK.
+ACP SDK 1.x removed ``acp.http.server.ConnectionState`` / ``ConnectionRegistry``
+and ``acp.ws.server.handle_asgi_websocket``.  The SDK's WebSocket handler builds
+an ``AgentSideConnection`` with the default (stable) router, which hides the
+unstable ACP methods from clients.  Flowjet toggles that flag from the operator
+setting ``FLOWJET_ACP_UNSTABLE_PROTOCOL``, so we own this small construction seam
+and let the SDK own JSON-RPC routing and the connection loop.
 """
 
 from __future__ import annotations
 
-import asyncio
+import contextlib
+import logging
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from acp._jsonrpc import decode_message, error_response
 from acp.agent.connection import AgentSideConnection
-from acp.http.server import (
-    AcpServer,
-    ConnectionRegistry,
-    ConnectionState,
-    OutboundStream,
-    memory_transport_pair,
-)
+from acp.exceptions import RequestError
+from acp.http.protocol import CONNECTION_ID_HEADER
+from starlette.websockets import WebSocketDisconnect, WebSocketState
+
+if TYPE_CHECKING:
+    from starlette.websockets import WebSocket
 
 __all__ = ["FlowJetAcpServer", "FlowJetConnectionState", "FlowJetRegistry"]
 
+logger = logging.getLogger(__name__)
 
-class FlowJetConnectionState(ConnectionState):
-    """``ConnectionState`` whose agent router honours the unstable-protocol flag."""
+
+class _NullTransport:
+    """Idle transport for connections constructed without a WebSocket."""
+
+    async def send(self, message: dict[str, Any]) -> None:
+        return None
+
+    async def receive(self) -> dict[str, Any] | None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+
+class _WebSocketTransport:
+    """Adapt a Starlette WebSocket to the SDK's message-level Transport protocol."""
+
+    def __init__(self, websocket: WebSocket) -> None:
+        self._ws = websocket
+        self._warned_binary = False
+
+    async def send(self, message: dict[str, Any]) -> None:
+        if self._ws.client_state == WebSocketState.DISCONNECTED:
+            raise ConnectionError("Transport closed")
+        await self._ws.send_json(message)
+
+    async def receive(self) -> dict[str, Any] | None:
+        while self._ws.client_state != WebSocketState.DISCONNECTED:
+            event = await self._ws.receive()
+            if event["type"] == "websocket.disconnect":
+                return None
+            if event.get("text") is None:
+                if event.get("bytes") is not None and not self._warned_binary:
+                    self._warned_binary = True
+                    logger.warning("Ignoring binary WebSocket frame; ACP messages must be text")
+                continue
+            try:
+                message = decode_message(event["text"])
+                if message is not None:
+                    return message
+            except RequestError as error:
+                # A failed write must not discard valid messages buffered by ASGI.
+                if self._ws.application_state == WebSocketState.CONNECTED:
+                    with contextlib.suppress(WebSocketDisconnect):
+                        await self.send(error_response(error))
+        return None
+
+    async def close(self) -> None:
+        if self._ws.client_state == self._ws.application_state == WebSocketState.CONNECTED:
+            await self._ws.close()
+
+
+class FlowJetConnectionState:
+    """One ACP connection whose agent router honours the unstable-protocol flag."""
 
     def __init__(
         self,
         connection_id: str,
         agent_factory: Any,
+        transport: Any | None = None,
         *,
-        multiplex: bool = False,
         use_unstable_protocol: bool = True,
     ) -> None:
-        # Mirrors ``acp.http.server.ConnectionState.__init__`` so the pump,
-        # streams and waiters stay wire-compatible with the SDK; the only
-        # difference is the flag handed to ``AgentSideConnection``.
         self.connection_id = connection_id
-        server_side, pump_side = memory_transport_pair()
-        self._pump_side = pump_side
+        stream: Any = transport if transport is not None else _NullTransport()
         self._agent_conn = AgentSideConnection(
             agent_factory,
-            server_side,
-            listening=True,
+            stream,
+            listening=False,
             use_unstable_protocol=use_unstable_protocol,
         )
-        self.connection_stream = OutboundStream()
-        self.session_streams: dict[str, OutboundStream] = {}
-        self._multiplex: OutboundStream | None = OutboundStream() if multiplex else None
-        self._pending_routes: dict[str, str] = {}
-        self._response_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
-        self._pump_task: asyncio.Task[None] | None = None
+
+    async def listen(self) -> None:
+        await self._agent_conn.listen()
+
+    async def close(self) -> None:
+        await self._agent_conn.close()
 
 
-class FlowJetRegistry(ConnectionRegistry):
+class FlowJetRegistry:
     """Registry that mints :class:`FlowJetConnectionState` instances."""
 
     def __init__(self, *, use_unstable_protocol: bool = True) -> None:
-        super().__init__()
-        self._use_unstable_protocol = use_unstable_protocol
+        self._connections: dict[str, FlowJetConnectionState] = {}
+        self.use_unstable_protocol = use_unstable_protocol
 
-    def create(self, agent_factory: Any) -> ConnectionState:
-        connection_id = uuid.uuid4().hex
+    def create(
+        self,
+        agent_factory: Any,
+        *,
+        connection_id: str | None = None,
+        websocket: WebSocket | None = None,
+    ) -> FlowJetConnectionState:
+        cid = connection_id or uuid.uuid4().hex
+        transport = _WebSocketTransport(websocket) if websocket is not None else None
         state = FlowJetConnectionState(
-            connection_id,
+            cid,
             agent_factory,
-            use_unstable_protocol=self._use_unstable_protocol,
+            transport,
+            use_unstable_protocol=self.use_unstable_protocol,
         )
-        state.start()
-        self._connections[connection_id] = state
+        self._connections[cid] = state
         return state
 
-    def create_multiplex(self, agent_factory: Any) -> ConnectionState:
-        connection_id = uuid.uuid4().hex
-        state = FlowJetConnectionState(
-            connection_id,
-            agent_factory,
-            multiplex=True,
-            use_unstable_protocol=self._use_unstable_protocol,
-        )
-        state.start()
-        self._connections[connection_id] = state
-        return state
+    def discard(self, state: FlowJetConnectionState) -> None:
+        self._connections.pop(state.connection_id, None)
+
+    async def close_all(self) -> None:
+        states = list(self._connections.values())
+        self._connections.clear()
+        for state in states:
+            with contextlib.suppress(Exception):
+                await state.close()
 
 
-class FlowJetAcpServer(AcpServer):
-    """``AcpServer`` backed by :class:`FlowJetRegistry`."""
+class FlowJetAcpServer:
+    """WebSocket ACP server backed by :class:`FlowJetRegistry`."""
 
     def __init__(self, agent_factory: Any, *, use_unstable_protocol: bool = True) -> None:
         self._agent_factory = agent_factory
-        self._registry = FlowJetRegistry(use_unstable_protocol=use_unstable_protocol)
+        self.registry = FlowJetRegistry(use_unstable_protocol=use_unstable_protocol)
+
+    async def handle_websocket(self, websocket: WebSocket) -> None:
+        """Run one agent for the lifetime of the socket; disconnect cancels its work."""
+        connection_id = uuid.uuid4().hex
+        await websocket.accept(
+            headers=[(CONNECTION_ID_HEADER.lower().encode(), connection_id.encode())]
+        )
+        state = self.registry.create(
+            self._agent_factory,
+            connection_id=connection_id,
+            websocket=websocket,
+        )
+        try:
+            await state.listen()
+        finally:
+            await state.close()
+            self.registry.discard(state)

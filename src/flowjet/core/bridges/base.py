@@ -11,7 +11,6 @@ the shared base drives everything and the subclasses carry identity only.
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -310,11 +309,10 @@ class IsolatingBackendBuilder:
         if session_store is None:
             from flowjet.core.runtime.isolation.session_store import CheckpointSessionStore
             from flowjet.core.sessions import SessionIndex
+            from flowjet.home import flowjet_home
 
             index = SessionIndex(
-                Path(home or os.environ.get("FLOWJET_HOME", "~/.flowjet")).expanduser()
-                / "data"
-                / "sessions.json"
+                (Path(home).expanduser() if home else flowjet_home()) / "data" / "sessions.json"
             )
             session_store = CheckpointSessionStore(
                 index=index, config_path=config_path, policy=checkpointer_policy

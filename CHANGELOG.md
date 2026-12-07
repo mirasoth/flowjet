@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Upgrade `agent-client-protocol[http]` to `>=1.1.0,<2.0.0` (ACP schema v1.35.0). SDK 1.x removes `acp.helpers` and rewrites its web transports, so `session/update` builders now live in `flowjet.server.acp.helpers` and the `/acp` WebSocket seam owns its `AgentSideConnection` construction, preserving `FLOWJET_ACP_UNSTABLE_PROTOCOL` and the pre-upgrade bearer-auth check. Methods newly routed by 1.1.0 answer `-32601` rather than hanging; the SDK's `http` extra now brings `httpx2[http2]` and Starlette.
+
 ## [2.4.4] — 2026-12-07
 
 ### Added

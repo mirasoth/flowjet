@@ -10,7 +10,11 @@ import pytest
 from acp.exceptions import RequestError
 
 from flowjet.core.events import ModelInfo, RunCompleted, RunRequest, RuntimeEvent
-from flowjet.core.sessions import InMemorySessionStore, SessionRecord
+from flowjet.core.sessions import (
+    InMemorySessionStore,
+    SessionRecord,
+    SessionStoreDegradedError,
+)
 from flowjet.server.acp.agent import FlowJetAcpAgent
 from flowjet.server.acp.session import SessionRegistry
 
@@ -135,6 +139,25 @@ async def test_list_sessions_uses_store_paging():
     assert filtered.sessions == []
     second = await agent.list_sessions(cursor=page.next_cursor)
     assert second.sessions[0].session_id == "acp-c"
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_reports_a_lost_cursor_instead_of_reordering():
+    class _DegradedStore(InMemorySessionStore):
+        async def list_sessions(self, *, cwd=None, cursor=None, limit=50):  # type: ignore[no-untyped-def]
+            if cursor is not None:
+                raise SessionStoreDegradedError("checkpoint-ordered listing is unavailable")
+            return await super().list_sessions(cwd=cwd, cursor=cursor, limit=limit)
+
+    store = _DegradedStore()
+    await store.upsert_record(SessionRecord(session_id="acp-a", cwd="/work", title="T"))
+    agent = _agent(store=store)
+    # The ordering behind the cursor is gone: the client is told so rather
+    # than handed a page from a different ordering.
+    with pytest.raises(RequestError) as exc:
+        await agent.list_sessions(cursor="ckpt:0007")
+    assert exc.value.code == -32603
+    assert exc.value.data["hint"] == "restart listing without a cursor"
 
 
 @pytest.mark.asyncio

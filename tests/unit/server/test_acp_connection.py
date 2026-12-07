@@ -40,16 +40,7 @@ def test_acp_server_uses_flowjet_registry() -> None:
 
 
 @pytest.mark.parametrize("flag", [True, False])
-async def test_websocket_connection_router_unstable_flag(flag: bool) -> None:
-    server = FlowJetAcpServer(_agent_factory, use_unstable_protocol=flag)
-    state = server.create_websocket_connection()
-    assert isinstance(state, FlowJetConnectionState)
-    assert _router_flag(state) is flag
-    await server.registry.close_all()
-
-
-@pytest.mark.parametrize("flag", [True, False])
-async def test_http_connection_router_unstable_flag(flag: bool) -> None:
+async def test_connection_router_unstable_flag(flag: bool) -> None:
     server = FlowJetAcpServer(_agent_factory, use_unstable_protocol=flag)
     state = server.registry.create(_agent_factory)
     assert isinstance(state, FlowJetConnectionState)
@@ -92,8 +83,7 @@ def test_acp_router_rejects_unauthenticated_upgrade(headers: dict[str, str]) -> 
 
 
 def test_create_app_wires_acp_bearer_auth() -> None:
-    # Imported here so the rest of this module stays collectable while
-    # ``build_acp_agent_factory`` is being rewritten by the owner of agent.py.
+    # Lazy: importing the app at module scope closes an import cycle.
     from flowjet.server.http.app import create_app
 
     app = create_app(

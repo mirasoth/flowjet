@@ -27,6 +27,7 @@ from flowjet.core.sessions import (
     InMemorySessionStore,
     SessionIndex,
     SessionRecord,
+    SessionStoreDegradedError,
 )
 
 
@@ -294,7 +295,9 @@ async def test_checkpoint_store_dedupe_order_and_cursor(make_store):
     assert [r.session_id for r in page.sessions] == ["a", "b"]
     assert page.sessions[0].updated_at == "2024-01-05T00:00:00+00:00"
     assert page.sessions[0].title == "A"  # index metadata survives the join
-    assert page.next_cursor == "0007"
+    # The cursor names its ordering so the store can refuse to continue a
+    # checkpoint-ordered page from a different source.
+    assert page.next_cursor == "ckpt:0007"
     assert saver.alist_calls[0] == {
         "config": None,
         "filter": None,
@@ -311,6 +314,76 @@ async def test_checkpoint_store_dedupe_order_and_cursor(make_store):
     assert await store.ensure_open() is True
     await store.close()
     assert not store.available
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_store_keeps_one_cursor_algebra(make_store, monkeypatch):
+    rows = [
+        _row("a", "0003", "2024-01-03T00:00:00+00:00"),
+        _row("b", "0002", "2024-01-02T00:00:00+00:00"),
+        _row("c", "0001", "2024-01-01T00:00:00+00:00"),
+    ]
+    store, index, saver = make_store(rows)
+    for sid in ("a", "b", "c"):
+        await index.upsert(SessionRecord(session_id=sid, cwd="/work/a", title=sid))
+    assert await store.ensure_open()
+
+    # An untagged position from an older client is still a checkpoint position.
+    legacy = await store.list_sessions(cwd=None, cursor="0003", limit=1)
+    assert [r.session_id for r in legacy.sessions] == ["b"]
+    assert legacy.next_cursor == "ckpt:0002"
+
+    async def unavailable() -> bool:
+        return False
+
+    monkeypatch.setattr(store, "ensure_open", unavailable)
+    # A checkpoint-ordered page cannot be continued from the index: the
+    # ordering behind the cursor is gone, so the store refuses instead of
+    # silently skipping or reordering sessions.
+    with pytest.raises(SessionStoreDegradedError):
+        await store.list_sessions(cwd=None, cursor="ckpt:0003", limit=1)
+    with pytest.raises(SessionStoreDegradedError):
+        await store.list_sessions(cwd=None, cursor="0003", limit=1)
+
+    # Only a fresh listing may degrade, and it says so with an index cursor.
+    degraded = await store.list_sessions(cwd=None, cursor=None, limit=1)
+    assert degraded.next_cursor is not None and degraded.next_cursor.startswith("sess:")
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_store_degraded_listing_continues_on_the_index(
+    make_store, monkeypatch: pytest.MonkeyPatch
+):
+    rows = [
+        _row("a", "0003", "2024-01-03T00:00:00+00:00"),
+        _row("b", "0002", "2024-01-02T00:00:00+00:00"),
+        _row("c", "0001", "2024-01-01T00:00:00+00:00"),
+    ]
+    store, index, saver = make_store(rows)
+    for sid in ("a", "b", "c"):
+        await index.upsert(SessionRecord(session_id=sid, cwd="/work/a", title=sid))
+    assert await store.ensure_open()
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("checkpointer offline")
+
+    monkeypatch.setattr(saver, "alist", broken)
+    # Mid-pagination the failure is surfaced, never papered over.
+    with pytest.raises(SessionStoreDegradedError):
+        await store.list_sessions(cwd=None, cursor="ckpt:0003", limit=1)
+    # A fresh listing falls back to the index and tags its cursor.
+    first = await store.list_sessions(cwd=None, cursor=None, limit=1)
+    assert first.next_cursor is not None and first.next_cursor.startswith("sess:")
+    first_ids = [r.session_id for r in first.sessions]
+    monkeypatch.undo()
+
+    # An index cursor stays on the index ordering even once checkpoints are
+    # back, so the second page continues the first instead of restarting it.
+    second = await store.list_sessions(cwd=None, cursor=first.next_cursor, limit=2)
+    assert [r.session_id for r in second.sessions]
+    assert not {r.session_id for r in second.sessions} & set(first_ids)
+    await store.close()
 
 
 @pytest.mark.asyncio
@@ -474,4 +547,15 @@ async def test_builder_default_store_uses_flowjet_home(tmp_path: Path, monkeypat
     monkeypatch.setenv("FLOWJET_HOME", str(tmp_path))
     backend = IsolatingBackendBuilder.build(object, checkpointer_policy="auto")
     assert isinstance(backend.session_store, CheckpointSessionStore)
+    assert backend.session_store._index._path == tmp_path / "data" / "sessions.json"
+    await backend.shutdown()
+
+    # An empty FLOWJET_HOME is "unset": fall back to the default home rather
+    # than resolving ``data/sessions.json`` against the process cwd.
+    default_home = tmp_path / "default"
+    monkeypatch.setenv("FLOWJET_HOME", "")
+    monkeypatch.setattr("flowjet.home.DEFAULT_FLOWJET_HOME", str(default_home))
+    backend = IsolatingBackendBuilder.build(object, checkpointer_policy="auto")
+    assert isinstance(backend.session_store, CheckpointSessionStore)
+    assert backend.session_store._index._path == default_home / "data" / "sessions.json"
     await backend.shutdown()

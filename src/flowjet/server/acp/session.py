@@ -5,13 +5,17 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from acp.exceptions import RequestError
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["SessionRegistry", "SessionState"]
+
+#: ``tool_name -> "allow" | "deny"`` remembered from a client's session-scoped
+#: permission answer (``allow_always`` / ``reject_always``).
+ToolPolicy = Literal["allow", "deny"]
 
 
 @dataclass(slots=True)
@@ -31,6 +35,7 @@ class SessionState:
     task: asyncio.Task[Any] | None = None
     in_flight: bool = False
     message_id: str | None = None
+    tool_policy: dict[str, ToolPolicy] = field(default_factory=dict)
 
 
 class SessionRegistry:
@@ -85,6 +90,9 @@ class SessionRegistry:
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            except asyncio.CancelledError:
                 pass
-        state.in_flight = False
+            except Exception:  # noqa: BLE001 - teardown must finish, but not silently
+                logger.warning(
+                    "session %s: cancelled turn ended with an error", session_id, exc_info=True
+                )

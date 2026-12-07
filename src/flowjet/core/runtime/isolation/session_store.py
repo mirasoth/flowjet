@@ -8,7 +8,9 @@ SQL.
 
 ``alist`` is checkpoint-scoped and ordered by ``checkpoint_id DESC``: threads
 are deduplicated here, ordering comes from ``checkpoint["ts"]``, and cursors
-encode a checkpoint position. Metadata comes from the flowjet-owned
+are tagged with the algebra that issued them (``ckpt:`` a checkpoint position,
+``sess:`` a session id from an index-only page), so a page is never continued
+under the other ordering. Metadata comes from the flowjet-owned
 :class:`~flowjet.core.sessions.SessionIndex`.
 """
 
@@ -22,7 +24,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from flowjet.core.sessions import HistoryEntry, SessionIndex, SessionPage, SessionRecord
+from flowjet.core.sessions import (
+    CHECKPOINT_CURSOR_PREFIX,
+    INDEX_CURSOR_PREFIX,
+    HistoryEntry,
+    SessionIndex,
+    SessionPage,
+    SessionRecord,
+    SessionStoreDegradedError,
+    decode_cursor,
+    encode_cursor,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +135,17 @@ def _message_dict(value: Any) -> dict[str, Any] | None:
         "tool_calls": getattr(value, "tool_calls", None),
         "tool_call_id": getattr(value, "tool_call_id", None),
         "name": getattr(value, "name", None),
+        "status": getattr(value, "status", None),
     }
+
+
+#: Persisted tool-message status (langchain ``ToolMessage.status``) → ACP status.
+_TOOL_STATUS_BY_VALUE = {"success": "completed", "error": "failed"}
+
+
+def _tool_status(value: Any) -> str | None:
+    """Map a persisted tool-message status; ``None`` when it was not recorded."""
+    return _TOOL_STATUS_BY_VALUE.get(str(value).lower()) if value is not None else None
 
 
 def _block_text(block: Any) -> str | None:
@@ -201,6 +223,7 @@ def _message_entries(message: Any, *, timestamp: str | None, seen: set[str]) -> 
                     else None
                 ),
                 title=str(data["name"]) if kind == "tool_result" and data.get("name") else None,
+                status=_tool_status(data.get("status")) if kind == "tool_result" else None,
                 raw_output=content if not isinstance(content, str) else None,
                 timestamp=timestamp,
             )
@@ -340,6 +363,16 @@ class CheckpointSessionStore:
         finally:
             await self._index.close()
 
+    async def _index_page(
+        self, *, cwd: str | None, position: str | None, limit: int
+    ) -> SessionPage:
+        """Index-only listing; its cursor is tagged so it cannot resume checkpoints."""
+        page = await self._index.list(cwd=cwd, cursor=position, limit=limit)
+        next_cursor = (
+            encode_cursor(INDEX_CURSOR_PREFIX, page.next_cursor) if page.next_cursor else None
+        )
+        return SessionPage(page.sessions, next_cursor)
+
     async def list_sessions(
         self,
         *,
@@ -347,17 +380,24 @@ class CheckpointSessionStore:
         cursor: str | None = None,
         limit: int = 50,
     ) -> SessionPage:
-        available = await self.ensure_open()
-        if not available or self._saver is None:
-            # Honest degradation: index metadata only, no checkpoint ordering.
-            return await self._index.list(cwd=cwd, cursor=cursor, limit=limit)
+        kind, position = decode_cursor(cursor)
+        available = await self.ensure_open() and self._saver is not None
+        if not available or kind == "index":
+            # A checkpoint-ordered page cannot be continued from the index:
+            # that would swap the cursor algebra under the client. Only a
+            # fresh listing (or one already on index cursors) may degrade.
+            if kind == "checkpoint":
+                raise SessionStoreDegradedError(
+                    "checkpoint-ordered listing is unavailable; restart without a cursor"
+                )
+            return await self._index_page(cwd=cwd, position=position, limit=limit)
+        saver = self._saver
+        assert saver is not None
         if limit <= 0:
             return SessionPage((), cursor)
-        saver = self._saver
         filter_ = {"workspace": cwd} if cwd is not None else None
         batch = limit + 1  # one extra checkpoint row to detect more
         max_scan = limit * 10 + 10
-        position = cursor
         heads: dict[str, _Head] = {}
         scanned = 0
         more = False
@@ -376,7 +416,7 @@ class CheckpointSessionStore:
                     cid = _checkpoint_id(_tuple_field(item, "config"))
                     if cid is not None:
                         position = cid
-                        progress = progress or cid != cursor
+                        progress = True
                     tid = _thread_id(_tuple_field(item, "config"))
                     if tid is None:
                         continue
@@ -391,9 +431,18 @@ class CheckpointSessionStore:
                     async for _ in saver.alist(None, before=probe, filter=filter_, limit=1):
                         extra = True
                         break
-            except Exception:  # noqa: BLE001 - degrade to the index, never brick listing
+            except Exception:  # noqa: BLE001 - never brick a first page
+                if cursor is not None:
+                    # Mid-pagination the ordering behind ``cursor`` is gone;
+                    # continuing from the index would silently reorder/skip.
+                    logger.warning(
+                        "Session checkpoint listing failed mid-pagination", exc_info=True
+                    )
+                    raise SessionStoreDegradedError(
+                        "checkpoint-ordered listing failed; restart without a cursor"
+                    ) from None
                 logger.warning("Session checkpoint listing failed; using the index", exc_info=True)
-                return await self._index.list(cwd=cwd, cursor=cursor, limit=limit)
+                return await self._index_page(cwd=cwd, position=None, limit=limit)
             more = extra
             if not more or len(heads) >= limit:
                 break
@@ -404,7 +453,12 @@ class CheckpointSessionStore:
             if record is None or (cwd is not None and record.cwd != cwd):
                 continue
             sessions.append(replace(record, updated_at=head.updated_at or record.updated_at))
-        return SessionPage(tuple(sessions), position if more and progress else None)
+        next_cursor = (
+            encode_cursor(CHECKPOINT_CURSOR_PREFIX, position)
+            if more and progress and position
+            else None
+        )
+        return SessionPage(tuple(sessions), next_cursor)
 
     async def read_history(self, session_id: str) -> list[HistoryEntry]:
         available = await self.ensure_open()

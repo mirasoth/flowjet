@@ -194,7 +194,8 @@ async def run_sdk_scenario(url: str) -> None:
     """Drive all ACP agent-side methods via the official SDK client."""
     import warnings
 
-    from acp import connect_to_agent, text_block
+    from acp import connect_to_agent
+    from acp.schema import TextContentBlock
     from acp.ws.client import create_websocket_stream
 
     # Suppress the DeprecationWarning from using ClientSideConnection internally.
@@ -249,10 +250,12 @@ async def run_sdk_scenario(url: str) -> None:
         client.updates.clear()
         prompt_resp = await conn.prompt(
             session_id=session_id,
-            prompt=[text_block(
-                "Use the ls tool to list the current directory, then reply with "
-                "exactly this text and nothing else: Echo: Hello from ACP E2E!"
-            )],
+            prompt=[
+                TextContentBlock(
+                    text="Use the ls tool to list the current directory, then reply with "
+                    "exactly this text and nothing else: Echo: Hello from ACP E2E!"
+                )
+            ],
             emit_tools=True,
         )
         print(f"  stopReason = {prompt_resp.stop_reason}")
