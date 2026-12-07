@@ -1118,7 +1118,7 @@ requires-dist = [
     { name = "rich", specifier = ">=13.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12.0" },
     { name = "s3fs", marker = "extra == 'server'", specifier = ">=2024.6" },
-    { name = "soothe", specifier = ">=1.4.10,<2.0.0" },
+    { name = "soothe", specifier = ">=1.4.12,<2.0.0" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.32.0" },
 ]
@@ -4212,7 +4212,7 @@ wheels = [
 
 [[package]]
 name = "soothe"
-version = "1.4.10"
+version = "1.4.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiosqlite" },
@@ -4234,9 +4234,9 @@ dependencies = [
     { name = "soothe-nano" },
     { name = "watchdog" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2b/51/db9e4b305796e06be587d2ac998431f9b105bd724979c0fec7a926cda10e/soothe-1.4.10.tar.gz", hash = "sha256:f9de1e9e05237416928435a8fcc0821ad83d43e3dc8e2709a0ec69cdc866daf7", size = 729233, upload-time = "2026-12-04T15:48:25.774Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0e/56/4189fc04c91bfe21a727f98f5911f9e9b9b4f3208d9fa63ee8472cc4f727/soothe-1.4.12.tar.gz", hash = "sha256:1a209012efbce928486a63d3dcf8ae16b2e5e64d83e6fdced26bb03fa5aba83e", size = 735442, upload-time = "2026-12-07T08:04:41.549Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d1/59/9c89668060c0cfa0dc8b12692c0a9315b0ae6046b2373b7fd00975a80c3f/soothe-1.4.10-py3-none-any.whl", hash = "sha256:d2744106d4d3f2ff6e575b70c78065bcd3ccc00ccd74a6ef5d431c42c4ee92b3", size = 920044, upload-time = "2026-12-04T15:48:24.168Z" },
+    { url = "https://files.pythonhosted.org/packages/58/cf/d226158cf3fcaa2812522702c23305b485f09d3800e02e2eb744b3eadfd8/soothe-1.4.12-py3-none-any.whl", hash = "sha256:f498f8ff6d16e001ee3e27d31e0dc1ba27d729723b0b0c9f58c5a950f0a15052", size = 927017, upload-time = "2026-12-07T08:04:39.844Z" },
 ]
 
 [[package]]
