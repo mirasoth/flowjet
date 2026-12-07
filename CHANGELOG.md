@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.4] — 2026-12-07
+
+### Added
+
+- Complete the ACP agent surface per RFC-006 / IG-004: a flowjet-owned session registry with a checkpointer-backed session store (persisted history, paged `session/list`, fork/resume/close), an owned connection seam that enables the SDK's unstable protocol behind a setting, capability-shaped advertisement, approval escalation through `session/request_permission`, and full turn projection of runtime events into `session/update` notifications (including stop reason and usage). `/acp` WebSocket upgrades now enforce the configured API key, with `acp_unstable_protocol`, `acp_approval_timeout` and `acp_session_page_size` settings. Coverage lands as unit/integration suites and an [ACP SDK coverage report](docs/acp-sdk-coverage-report.html).
+
+### Changed
+
+- Raise the `soothe` floor to `>= 1.4.12` (soothe-nano 2.1.13, soothe-deepagents 0.8.7). Picks up the 1.4.11/1.4.12 fixes and step-card work: identity checks no longer fail tool calls made from an async agent loop (loop-safe WebSocket token validation and sender resolution); each step card shows its own `ctx N%` against the model's real context window instead of a shared percentage; thinking panes hard-wrap long reasoning lines; tool-budget-exhausted steps get a dedicated badge, expandable cognition cards reveal the step's final agent message, and footers report consumed tokens.
+
+### Fixed
+
+- Reject unauthenticated `/acp` upgrades before the SDK sees any JSON-RPC frame (403 on the WebSocket handshake) and share one constant-time bearer-token check between the OpenAI-compatible API and ACP. ACP methods that the SDK does not route now answer honestly with `-32601` instead of being silently ignored, and advertised client capabilities are gated on actually implemented handlers.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.4.3...v2.4.4
+
 ## [2.4.3] — 2026-12-04
 
 ### Changed
