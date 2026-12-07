@@ -29,8 +29,9 @@ turn projection.
 - `ConnectionState`/`ConnectionRegistry`/`AcpServer` subclasses enabling the
   unstable protocol behind an operator setting; bearer auth on `/acp`.
 - `SessionRegistry` (per-connection state) and the rewritten
-  `FlowJetAcpAgent`: all 12 routed methods, honest errors, all capability-gated
-  client calls, approval escalation, and 10 of the 13 `session/update` variants.
+  `FlowJetAcpAgent`: all 12 routed methods, honest errors, capability-gated
+  client callbacks plus the core `session/request_permission` path, approval
+  escalation, and 10 of the 13 `session/update` variants.
 - Configuration for unstable protocol, approval timeout, session page size,
   and session-index path.
 - Unit + integration tests for every guide section.
@@ -40,14 +41,17 @@ turn projection.
 - Streamable HTTP (POST + SSE) route registration; RFC-006 §10 leaves it open.
   The owned connection seam nevertheless covers that SDK path.
 - MCP client support, host approval policy, client fs/terminal as tool path.
+  No `fs/*` or `terminal/*` wrappers are implemented; §7.4's capability gates
+  apply only if operator opt-in wrappers are added later.
 - `usage_update`, `plan_update`, `plan_removed`: no context-window size or
-  plan-document data source exists; RFC-006 §7.1 forbids emitting them.
+  plan-document data source exists, so §7.1's data-source rule omits them.
 - SDK 1.x upgrade (RFC-006 §A.5); the pin stays `<1.0.0`.
 
 ### 1.3 Spec Compliance
 
-This guide **supersedes** RFC-006 with concrete details but **MUST NOT
-contradict** it. Appendix A maps each RFC requirement to a guide section.
+This guide **refines** RFC-006 with the concrete details delegated by §2.2
+and **MUST NOT contradict** it. Appendix A maps each RFC requirement to a
+guide section.
 
 ---
 
@@ -213,8 +217,9 @@ Only `alist`, `aget_tuple`, `aput`, `acopy_thread` are used — never store SQL.
 `list_sessions` pages checkpoints (`checkpoint_id DESC`, `before` = cursor),
 dedupes by thread, derives `updated_at` from `checkpoint["ts"]`, uses
 `filter={"workspace": cwd}` when a cwd is given, and joins `SessionIndex`.
-`read_history` walks `checkpoint["channel_values"]["messages"]` tolerantly
-(dicts, objects, serialized payloads) and never fabricates missing content.
+`read_history` walks `checkpoint["channel_values"]["messages"]` plus the head
+tuple's `pending_writes` message channel tolerantly (dicts, objects, serialized
+payloads), deduplicates them, and never fabricates missing content.
 `copy_session` tries `acopy_thread` and falls back to a portable head-checkpoint
 `aput` because both installed savers leave `acopy_thread` unimplemented; it
 also copies the index record with the target id and cwd.
@@ -296,7 +301,7 @@ approval_timeout, session_page_size)` creates a fresh registry per connection.
 | `load_session` | `require` via store, replay history before returning, modes/config, `available_commands_update` |
 | `list_sessions` | store paging → `SessionInfo` with cwd/title/updatedAt/additionalDirectories + `nextCursor` |
 | `prompt` | one turn, `user_message_chunk` echo, projection, approval loop, `stop_reason` + usage |
-| `cancel` | cancel local task **and** `delete_run(run_id)` |
+| `cancel` | cancel local task **and** `delete_run(run_id)`; `asyncio.CancelledError` and `RunFailed(code="cancelled")` set `stop_reason="cancelled"` (RFC-006 §5.2, §7.2) |
 | `set_session_mode` | apply allowed mode, `current_mode_update`, persist; else `invalid_params` |
 | `set_config_option` | apply known option, full option list, `config_option_update`, persist |
 | `authenticate` | `RequestError.auth_required` |
@@ -304,6 +309,12 @@ approval_timeout, session_page_size)` creates a fresh registry per connection.
 | `resume_session` | attach existing thread without replay |
 | `close_session` | cancel run + task, release registry; index/checkpoint survive |
 | `ext_method` / `ext_notification` | method-not-found / no-op with reserved `_flowjet/` namespace |
+
+Replay is read-only: `read_history` returns only the head checkpoint's
+persisted messages and `pending_writes` messages, and `session/load` emits those
+entries without resolving or discarding a pending interrupt. The thread
+therefore stays resumable: a later prompt can answer the interrupt through the
+existing resume path, as RFC-006 §6.2 requires.
 
 ### 5.3 `ApprovalCoordinator` (inside `agent.py`)
 
@@ -315,6 +326,11 @@ async def resolve_approval(state, event: InterruptWaiting, client,
 - Emits a pending `tool_call`/`tool_call_update` from `event.action_requests`
   (or a generic pending tool call when no detail exists), then calls
   `client.request_permission(session_id, tool_call=..., options=...)`.
+- `session/request_permission` is a core client method with no
+  `ClientCapabilities` flag in SDK 0.12.1 (RFC-006 §A.2.2), so it is gated on
+  the SDK client connection itself rather than a capability flag: with no
+  client connection the coordinator produces no approval. This matches
+  RFC-006 §5.3 and does not relax the §7.4 / `elicitation` gates.
 - `asyncio.wait_for` bounds it; `TimeoutError`, `ConnectionError`, and
   `RequestError` become an explicit rejection.
 - Maps `outcome="selected"` + option kind to `approve`/`reject` decisions;
@@ -356,11 +372,21 @@ is an approval escalation (RFC-006 §8.1). `_drive()` pauses the event stream,
 calls `resolve_approval`, then drives a second `stream_run` with
 `resume_value=<decisions>` on the **same** `RunRequest` (new `run_id`), so
 `SessionAdmission`/pool serialize the two runs as one observable turn from the
-client's perspective. `denied` + no further output → `stop_reason="refusal"`.
-`ask_user` interrupts keep the existing clarification channel; when
-`client_capabilities.elicitation` is advertised, additionally attempt
-`create_elicitation` with `ElicitationFormSessionMode` and fall back to the
-baseline chunk on ANY failure.
+client's perspective. `ctx.denied` with no output in the turn →
+`stop_reason="refusal"`. `ask_user` interrupts keep the existing clarification
+channel; when `client_capabilities.elicitation` is advertised, additionally
+attempt `create_elicitation` with `ElicitationFormSessionMode` and fall back to
+the baseline chunk on ANY failure.
+
+**Stop reasons (RFC-006 §7.2, §A.3.1 C-08)**: `stop_reason` reports the actual
+outcome and never guesses. `cancelled` comes from `asyncio.CancelledError` in
+`prompt` or `RunFailed(code="cancelled")` in `_drive`; `refusal` from a denied
+approval with no output in the turn; `end_turn` from normal completion,
+clarification pauses, and non-cancelled `RunFailed` (§7.2 defines no failure
+stop reason). `max_tokens` and `max_turn_requests` are emitted only
+when the runtime reports truncation; the pinned SDK/runtime event vocabulary
+exposes no truncation signal, so they are left unproduced rather than
+fabricated (RFC-006 §4 principle 4).
 
 ### 6.4 Error strategy
 
@@ -378,20 +404,32 @@ baseline chunk on ANY failure.
 
 ### 6.5 Capability advertisement
 
-`load_session`, `session_capabilities.list`, `fork`, `resume`, `close` are
-advertised only when meaningful (store available; unstable flag on).
-`additional_directories` is advertised when a store is available.
+`load_session`, `session_capabilities.list`, and `additional_directories` are
+advertised when a store is available; `fork`, `resume`, `close` additionally
+require `use_unstable_protocol` (and a store).
 `mcp_capabilities` all false, `auth_methods=[]`, `prompt_capabilities` per §6.2,
 `SessionModeState(current_mode_id, available_modes=agent|ask)` per
 `SERVER_PROFILE.allowed_modes`, and one select config option
 `clarification_format` (markdown/json/both).
 
-**Interpretation of §5.3 vs §6.2**: §5.3 says `loadSession` MUST be advertised
-and replay is mandatory; §6.2 says a surface without a session store "MUST NOT
-claim replay" and MUST report degradation. The guide resolves this by treating
-§6.2's degradation clause as binding on the advertisement itself: without a
-store, `loadSession` is not advertised and `session/load` reports degradation.
-Every supported deployment therefore still satisfies §5.3.
+**Conformance with §5.3 / §6.2**: §5.3 conditions `loadSession` and history
+replay on an available session store; §6.2 forbids claiming replay and requires
+reporting degradation when none exists. With a store, `loadSession` is
+advertised and `session/load` replays persisted history before returning;
+without one, `loadSession` is not advertised and §6.4's degradation error is
+reported. `additional_directories` and `session_capabilities.list` follow the
+same store condition.
+
+**Client capability gates (§5.3, §7.4)**: `create_elicitation` is gated on
+`client_capabilities.elicitation` being advertised; the call uses
+`ElicitationFormSessionMode`, so `elicitation.form` is the applicable
+sub-capability (§6.3, §A.2.2). No `fs/*` or `terminal/*`
+wrappers are implemented (§1.2); if operator opt-in wrappers are added, each
+call MUST check `client_capabilities.fs.read_text_file`, `fs.write_text_file`,
+or `terminal` before invoking the SDK route — the terminal routes degrade
+silently rather than erroring, so the check is the only reliable guard.
+`session/request_permission` has no capability flag in 0.12.1 (§A.2.2) and is
+gated on the SDK client connection itself with fail-closed handling (§5.3).
 
 ### 6.6 Authentication
 
@@ -573,17 +611,26 @@ behavior. Deployments without a checkpointer get honest degradation.
 
 | RFC Requirement | Guide Section | Implementation |
 |-----------------|---------------|----------------|
+| §4 design principles | §4.2, §5.3, §6.4, §6.5 | Tasks 6, 7 |
 | §5.1 owned connection construction | §5.1, §8 | Task 4, 5 |
 | §5.2 12 method obligations | §5.2 | Task 7 |
-| §5.3 capability advertisement | §6.5 | Task 7 |
+| §5.3 capability advertisement + gates | §5.3, §6.5 | Task 7 |
 | §6.1 session registry + serialization | §4.3 | Task 6 |
-| §6.2 session store, replay, paging | §4.1, §4.2, §6.1 | Tasks 1, 2, 7 |
+| §6.2 session store, replay, paging, resumability | §4.1, §4.2, §5.2, §6.1 | Tasks 1, 2, 7 |
 | §6.3 fork/resume/close | §5.2 | Task 7 |
 | §7.1 projection + variants | §6.1 | Task 7 |
-| §7.2 stop reasons + elicitation | §6.3 | Task 7 |
+| §7.2 stop reasons + elicitation | §5.2, §6.3 | Task 7 |
 | §7.3 MCP rejection | §6.4 | Task 7 |
-| §7.4 client fs/terminal gating | §6.5 | Task 7 |
+| §7.4 client fs/terminal gating | §1.2, §6.5 | Task 7 |
 | §7.5 auth + errors | §6.4, §6.6 | Tasks 5, 7 |
+| §8 examples (approval escalation, load with replay) | §4.2, §5.2, §5.3, §6.3 | Tasks 3, 7, 8 |
+| §9 relationship to other RFCs | header, §2.2 | Task 1 |
+| §10 open questions | §1.2, §4.1, §4.2, §6.3, §8 | Task 7 |
+| §11 conclusion (non-normative) | §1.1 | — |
+| §A.1 / §A.2 evidence baseline | §1.2, §2.4 | Task 1 |
+| §A.3.1 C-08 stop reasons | §5.2, §6.3 | Task 7 |
+| §A.4 requirements completeness | all | Tasks 1–11 |
+| §A.5 SDK 1.x upgrade (out of scope) | §1.2, §2.4 | — |
 | Appendix A C-01…C-13, S-01…S-05 | all | Tasks 1–11 |
 
 ---
@@ -593,3 +640,4 @@ behavior. Deployments without a checkpointer get honest degradation.
 | Date | RFC Version | Changes |
 |------|-------------|---------|
 | 2026-12-07 | RFC-006 Draft | Initial guide |
+| 2026-12-07 | RFC-006 Draft | impl-validate-guide fixes: `loadSession` conformance with conditional §5.3, stop reasons and replay resumability, client capability gates, spec-compliance wording, full Appendix A mapping |

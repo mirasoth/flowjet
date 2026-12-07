@@ -3,7 +3,7 @@
 **Status**: Draft  
 **Authors**: FlowJet  
 **Created**: 2026-07-31  
-**Last Updated**: 2026-07-31  
+**Last Updated**: 2026-12-07  
 **Depends on**: [RFC-001](RFC-001-openai-compatible-api.md)  
 **Supersedes**: —  
 **Kind**: Architecture Design  
@@ -12,7 +12,7 @@
 
 ## 1. Abstract
 
-This RFC defines **thread-pool isolation** for agent execution behind `RuntimeBackend`. Concurrent sessions run on a shared pool of worker threads (each with a private asyncio loop and a reused agent runner). Bindings (`session` / `thread_id`, workspace path) are **request-carried**. The OpenAI-compatible HTTP layer is unchanged; isolation is internal to the agent runtime and bridges. Patterns are inspired by soothe-daemon’s RFC-221 thread pool, but flowjet-server does **not** depend on soothe-daemon.
+This RFC defines **thread-pool isolation** for agent execution behind `RuntimeBackend`. Concurrent sessions run on a shared pool of worker threads (each with a private asyncio loop and a reused agent runner). Bindings (`session` / `thread_id`, workspace path) are **request-carried**. The OpenAI-compatible HTTP layer is unchanged; isolation is internal to the agent runtime and bridges. Patterns are inspired by soothe-daemon's thread-pool design, but flowjet-server does **not** depend on soothe-daemon.
 
 ---
 
@@ -39,7 +39,7 @@ This RFC defines **thread-pool isolation** for agent execution behind `RuntimeBa
 
 ## 3. Background & Motivation
 
-Phase 1 (`RFC-001`) runs soothe-nano through a single shared agent in the FastAPI process, keyed only by LangGraph `thread_id`. Concurrent requests share middleware mutable state, one process-default workspace, and one compiled graph. soothe-daemon fixed the analogous singleton race (RFC-221) by:
+Phase 1 (`RFC-001`) runs soothe-nano through a single shared agent in the FastAPI process, keyed only by LangGraph `thread_id`. Concurrent requests share middleware mutable state, one process-default workspace, and one compiled graph. soothe-daemon fixed the analogous singleton race in its thread-pool design by:
 
 1. Passing thread/workspace on each `LoopRunRequest` (no shared “current session” mutation).
 2. Executing turns on a **thread pool** of workers with private asyncio loops.
@@ -239,6 +239,6 @@ Resolved workspace is `/Users/me/project` when allowed.
 
 ## 10. References
 
-* soothe-daemon thread pool / RFC-221 patterns (reference only; not a dependency)
+* soothe-daemon's thread-pool design (reference only; not a dependency)
 * [RFC-001](RFC-001-openai-compatible-api.md)
 * [RFC-003](RFC-003-production-isolation-hardening.md)

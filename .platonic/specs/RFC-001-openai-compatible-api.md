@@ -3,9 +3,9 @@
 **Status**: Draft  
 **Authors**: FlowJet  
 **Created**: 2026-07-31  
-**Last Updated**: 2026-07-31  
+**Last Updated**: 2026-12-07  
 **Depends on**: —  
-**Supersedes**: [docs/drafts/api-spec.md](../drafts/api-spec.md)  
+**Supersedes**: —  
 **Kind**: Architecture Design  
 
 ---
@@ -55,6 +55,8 @@ OpenAI SDKs are the de facto client ecosystem for chat and agent-style products.
 4. Stay a thin adapter around the runtime, not a second agent framework.
 
 Coupling the Responses API directly to soothe-nano would freeze both sides together. An intermediate Agent Runtime Protocol is the stability boundary.
+
+An earlier design draft (`docs/drafts/api-spec.md`) was superseded by this RFC and is no longer kept in the repository.
 
 ---
 

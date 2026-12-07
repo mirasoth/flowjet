@@ -1,9 +1,9 @@
 # RFC-004: Unified FlowJet Package (CLI + Server)
 
-**Status**: Accepted
+**Status**: Frozen
 **Authors**: FlowJet
 **Created**: 2026-09-17
-**Last Updated**: 2026-09-17
+**Last Updated**: 2026-12-07
 **Depends on**: [RFC-001](RFC-001-openai-compatible-api.md), [RFC-002](RFC-002-isolated-thread-pool-runtime.md), [RFC-003](RFC-003-production-isolation-hardening.md)
 **Supersedes**: —
 **Kind**: Architecture Design
@@ -158,9 +158,10 @@ it. `flowjet.server.__init__` must stay FastAPI-free and `cli.py` imports
 
 ## 6. Migration
 
-Major version bump to **2.0.0**. Import paths, install names and behaviour
-changes are enumerated in [docs/upgrade.md](../upgrade.md); the naming decision
-record lives in [docs/naming.md](../naming.md).
+Major version bump to **2.0.0**. The upgrade notes (`docs/upgrade.md`) and
+naming decision record (`docs/naming.md`) referenced by the original text are
+not vendored in this repository; the import paths, install names and behaviour
+changes are defined by the sections above.
 
 ---
 
@@ -177,4 +178,4 @@ record lives in [docs/naming.md](../naming.md).
 
 ## 8. Status
 
-Accepted and implemented in 2.0.0.
+Frozen and implemented in 2.0.0.

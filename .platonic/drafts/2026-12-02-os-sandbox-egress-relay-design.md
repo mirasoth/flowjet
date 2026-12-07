@@ -4,7 +4,7 @@
 - **Status**: Draft — updated 2026-12-02 to the RFC-CORE-013 contract shipped in soothe-nano 2.1.9 (RFC-CORE-012 is archived)
 - **Created**: 2026-12-02
 - **Target repo**: `flowjet` (this file lives in `flowjet/.platonic/drafts/`)
-- **Related**: [RFC-005](../../specs/RFC-005-arcbox-tool-sandbox.md) (sandbox placement context only); soothe-nano RFC-CORE-013 (`security.sandbox.network` tiers + relay enforcement)
+- **Related**: [RFC-005](../specs/RFC-005-arcbox-tool-sandbox.md) (sandbox placement context only); soothe-nano RFC-CORE-013 (`security.sandbox.network` tiers + relay enforcement)
 - **Decision recorded**: relay runs as a **sidecar container in the same pod**, exposed to the sandbox over a Unix domain socket (UDS); soothe-nano owns policy evaluation and client-side env binding, flowjet only passes the operator config through and hosts the sidecar.
 
 ---

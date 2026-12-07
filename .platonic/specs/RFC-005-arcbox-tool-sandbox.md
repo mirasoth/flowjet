@@ -1,9 +1,12 @@
 # RFC-005: ArcBox Tool Sandbox (soothe-nano 2.0)
 
-- **Kind**: Architecture Design
-- **Status**: Draft
-- **Created**: 2026-10-18
-- **Depends on**: [RFC-002](RFC-002-isolated-thread-pool-runtime.md) (AgentRuntime isolation), soothe-nano 2.0 sandbox module
+**Status**: Draft
+**Authors**: FlowJet
+**Created**: 2026-10-18
+**Last Updated**: 2026-12-07
+**Depends on**: [RFC-002](RFC-002-isolated-thread-pool-runtime.md)
+**Supersedes**: —
+**Kind**: Architecture Design
 
 ---
 

@@ -165,7 +165,10 @@ For every method the SDK routes, the surface MUST answer without
 
 ### 5.3 Capability advertisement
 
-- `loadSession` MUST be advertised; history replay is mandatory (§6.2).
+- `loadSession` MUST be advertised when a session store is available, and
+  history replay is mandatory in that case (§6.2). When no store is available,
+  `loadSession` MUST NOT be advertised and the degradation MUST be reported
+  (§6.2).
 - Prompt capabilities MUST reflect what the turn actually accepts. Image
   content is accepted; audio is not. Embedded-context support MAY be
   advertised only if resource content blocks are flattened into the turn
@@ -176,8 +179,12 @@ For every method the SDK routes, the surface MUST answer without
 - MCP capabilities MUST all be false (§7.3).
 - No auth methods are advertised (§7.5).
 - The surface MUST retain the client's advertised capabilities and MUST gate
-  every client-side call on them. It MUST NOT call a client method the client
-  did not advertise.
+  every client-side call that has a corresponding `ClientCapabilities` flag
+  (`fs/*`, `terminal/*`, `elicitation/*`) on that flag. It MUST NOT call such
+  a method when the flag is absent. `session/request_permission` has no
+  capability flag in SDK 0.12.1 (§A.2.2): as a core client method it is routed
+  on the client connection itself, and the surface MUST fail closed when that
+  connection or its response is unavailable (§8.1).
 
 ---
 
@@ -440,9 +447,10 @@ The evidence baseline is the installed `agent-client-protocol` **0.12.1**
    `-32601` by design (§2.2).
 2. **All `session/update` variants in the schema union**, emitted where a data
    source exists and honestly omitted where none exists (§7.1).
-3. **Applicable client callbacks** — notably `session/request_permission` and
-   `elicitation/*` — gated on the client's advertised capabilities
-   (§5.3, §7.2, §7.4).
+3. **Applicable client callbacks** — `elicitation/*` and any `fs/*` /
+   `terminal/*` wrappers gated on the client's advertised capabilities, plus
+   the core `session/request_permission` method (no capability flag in 0.12.1)
+   served by a fail-closed approval path (§5.3, §7.2, §7.4, §8.1).
 4. **Exact capability advertisement**: advertised means implemented, and
    unsupported means rejected loudly (§4).
 

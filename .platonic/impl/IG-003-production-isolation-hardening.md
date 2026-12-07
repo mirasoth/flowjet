@@ -153,7 +153,7 @@ async def health():
 
 ## 11. Testing
 
-Full feature → test map: [TEST-COVERAGE-MATRIX.md](TEST-COVERAGE-MATRIX.md).
+Feature → test map (inline below; no separate matrix document is kept in this repository):
 
 | Test | Focus |
 |------|-------|

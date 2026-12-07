@@ -47,6 +47,7 @@ Authoritative terminology reference for flowjet-server RFC specifications.
 | ACP Surface | RFC-006 | The flowjet server surface that answers ACP methods, alongside the OpenAI-compatible surface |
 | Unstable Protocol | RFC-006 | SDK-gated ACP methods (`session/fork`, `resume`, `close`) enabled by a connection-construction flag |
 | Session Store | RFC-006 | Optional runtime-backend capability for listing sessions and reading persisted history |
+| Session Index | RFC-006 | Flowjet-owned JSON file holding session metadata that is not part of graph state; the single source of truth when checkpoint metadata is unreliable |
 | Session Registry | RFC-006 | Per-connection session state: cwd, mode, config options, title, active run |
 | Session Replay | RFC-006 | Emitting persisted conversation as `session/update` notifications on `session/load` |
 | Approval Escalation | RFC-006 | Host tool-approval gate suspending the graph for a human decision |
@@ -71,6 +72,6 @@ Authoritative terminology reference for flowjet-server RFC specifications.
 
 ## Related Documents
 
-- [rfc-standard.md](templates/rfc-standard.md) - RFC process and conventions
+- `rfc-standard.md` (Platonic Coding skill asset, not vendored in this repo) - RFC process and conventions
 - [rfc-index.md](rfc-index.md) - RFC index
 - [rfc-history.md](rfc-history.md) - Change history
