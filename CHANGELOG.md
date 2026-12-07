@@ -10,9 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] — 2026-12-07
+
 ### Changed
 
 - Upgrade `agent-client-protocol[http]` to `>=1.1.0,<2.0.0` (ACP schema v1.35.0). SDK 1.x removes `acp.helpers` and rewrites its web transports, so `session/update` builders now live in `flowjet.server.acp.helpers` and the `/acp` WebSocket seam owns its `AgentSideConnection` construction, preserving `FLOWJET_ACP_UNSTABLE_PROTOCOL` and the pre-upgrade bearer-auth check. Methods newly routed by 1.1.0 answer `-32601` rather than hanging; the SDK's `http` extra now brings `httpx2[http2]` and Starlette.
+
+### Fixed
+
+- Harden ACP session replay and stream lifecycle: tag session cursors with their ordering algebra, map persisted tool-message status to ACP status, synthesize stable ids for replayed tool call/result pairs, close unfinished run streams eagerly, and group permission requests for approval resolution.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.4.4...v2.5.0
 
 ## [2.4.4] — 2026-12-07
 
