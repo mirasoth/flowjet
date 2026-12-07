@@ -11,6 +11,7 @@ the shared base drives everything and the subclasses carry identity only.
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -293,6 +294,7 @@ class IsolatingBackendBuilder:
         workspace_resolver: Any = None,
         sandbox_manager: Any | None = None,
         checkpointer_policy: str | None = "off",
+        session_store: Any | None = None,
     ) -> IsolatingRuntimeBackend:
         """Construct the pool-backed backend with a per-worker adapter factory.
 
@@ -300,9 +302,23 @@ class IsolatingBackendBuilder:
         a per-workspace ArcBox microVM via soothe-nano's sandbox backend.
         ``checkpointer_policy`` ("auto" from the server wiring, "off" by
         default) makes each worker's adapter open the shared thread-state
-        checkpointer.
+        checkpointer. ``session_store`` is injectable for tests; the default
+        is a checkpointer-backed store over the flowjet-owned session index.
         """
         from flowjet.core.runtime.isolation import IsolatingRuntimeBackend, PoolSettings
+
+        if session_store is None:
+            from flowjet.core.runtime.isolation.session_store import CheckpointSessionStore
+            from flowjet.core.sessions import SessionIndex
+
+            index = SessionIndex(
+                Path(home or os.environ.get("FLOWJET_HOME", "~/.flowjet")).expanduser()
+                / "data"
+                / "sessions.json"
+            )
+            session_store = CheckpointSessionStore(
+                index=index, config_path=config_path, policy=checkpointer_policy
+            )
 
         settings = pool_settings if pool_settings is not None else PoolSettings()
 
@@ -320,6 +336,7 @@ class IsolatingBackendBuilder:
             home=home,
             allow_external_workspace=allow_external_workspace,
             workspace_resolver=workspace_resolver,
+            session_store=session_store,
         )
 
 

@@ -87,6 +87,14 @@ class Settings(BaseSettings):
     # paused graph.
     clarification_format: Literal["markdown", "json", "both"] = "markdown"
 
+    # ACP surface (RFC-006). The unstable protocol flag exposes the SDK's
+    # unstable ACP methods (session/fork, session/resume, session/close);
+    # approval_timeout bounds session/request_permission (0 = wait forever)
+    # and session_page_size pages session/list results.
+    acp_unstable_protocol: bool = True
+    acp_approval_timeout: float = 300.0
+    acp_session_page_size: int = 50
+
     # Tool sandbox mode. ``"off"`` (default) disables the sandbox entirely —
     # tools run host-side. ``"auto"`` enables the os_sandbox backend — real
     # OS-level isolation (Seatbelt on macOS, bwrap+seccomp on Linux) — when no

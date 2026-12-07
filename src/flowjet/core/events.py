@@ -68,11 +68,16 @@ class InterruptWaiting:
     When the pause comes from soothe's ``ask_user`` tool, ``questions`` carries
     the structured question specs the model asked, so the CLI can render them
     and accept an answer that resumes the run on a follow-up invocation.
+
+    A pause without questions (an approval escalation) carries the host's
+    ``action_requests`` so protocol surfaces can render a pending tool call
+    before asking for a decision.
     """
 
     message: str | None = None
     questions: tuple[dict[str, Any], ...] = ()
     interrupt_ids: tuple[str, ...] = ()
+    action_requests: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

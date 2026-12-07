@@ -119,7 +119,9 @@ class IsolatingRuntimeBackend:
         mode_gate: InteractionModeGate | None = None,
         workspace_resolver: WorkspaceResolver | None = None,
         allow_external_workspace: bool = False,
+        session_store: Any | None = None,
     ) -> None:
+        self.session_store = session_store
         self._models = models or ["default"]
         home_path = Path(home).expanduser() if home else Path.home() / ".flowjet"
         self._workspaces = workspace_resolver or WorkspaceResolver(
@@ -274,4 +276,12 @@ class IsolatingRuntimeBackend:
             result = shutdown_ws()
             if hasattr(result, "__await__"):
                 await result
+        close_store = getattr(self.session_store, "close", None)
+        if close_store is not None:
+            try:
+                result = close_store()
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception:  # noqa: BLE001
+                logger.debug("session store close failed", exc_info=True)
         self._started = False

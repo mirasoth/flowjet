@@ -7,6 +7,7 @@ from flowjet.core.runtime.isolation.errors import IsolationError
 from flowjet.core.runtime.isolation.mode_gate import InteractionModeGate
 from flowjet.core.runtime.isolation.pool import PoolMetrics, PoolSettings, ThreadPool
 from flowjet.core.runtime.isolation.request import IsolatedRunRequest
+from flowjet.core.runtime.isolation.session_store import CheckpointSessionStore
 from flowjet.core.runtime.isolation.workspace import (
     SyncAwareWorkspaceResolver,
     WorkspaceResolver,
@@ -14,6 +15,7 @@ from flowjet.core.runtime.isolation.workspace import (
 
 __all__ = [
     "AgentAdapter",
+    "CheckpointSessionStore",
     "FakeAgentAdapter",
     "IsolatedRunRequest",
     "IsolatingRuntimeBackend",

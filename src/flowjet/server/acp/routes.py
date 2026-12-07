@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 __all__ = ["create_acp_router"]
 
 
-def create_acp_router(acp_server: AcpServer) -> APIRouter:
+def create_acp_router(acp_server: AcpServer, *, api_key: str | None = None) -> APIRouter:
     """Build a FastAPI router with the ``/acp`` WebSocket endpoint."""
 
     router = APIRouter(tags=["acp"])
@@ -36,6 +36,18 @@ def create_acp_router(acp_server: AcpServer) -> APIRouter:
         owns the full JSON-RPC frame pump.
         """
         from acp.ws.server import handle_asgi_websocket
+
+        # Lazy: ``flowjet.server.http.__init__`` imports the app, so importing
+        # the auth module at package-import time closes an import cycle.
+        from flowjet.server.http.auth import verify_bearer
+
+        # Reject unauthenticated upgrades before the SDK sees any JSON-RPC
+        # frame (in particular before ``initialize``). Closing before accept
+        # makes the ASGI server deny the upgrade with HTTP 403 (Starlette's
+        # TestClient surfaces it as a 1008 WebSocketDisconnect).
+        if api_key and not verify_bearer(websocket.headers.get("authorization"), api_key):
+            await websocket.close(code=1008)
+            return
 
         await handle_asgi_websocket(
             acp_server,

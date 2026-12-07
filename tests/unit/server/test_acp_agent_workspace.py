@@ -13,8 +13,10 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 import pytest
+from acp.exceptions import RequestError
 
 from flowjet.core.events import ModelInfo, RunCompleted, RunRequest, RuntimeEvent
+from flowjet.core.sessions import InMemorySessionStore, SessionRecord
 from flowjet.server.acp.agent import FlowJetAcpAgent
 from flowjet.server.config import Settings
 
@@ -52,6 +54,11 @@ def _last_metadata(backend: RecordingBackend) -> dict:
     return dict(backend.requests[-1].metadata or {})
 
 
+def _agent(backend: RecordingBackend) -> FlowJetAcpAgent:
+    """An agent with a persisted session store, as in a real deployment."""
+    return FlowJetAcpAgent(backend=backend, store=InMemorySessionStore())
+
+
 def test_allow_external_workspace_defaults_to_true():
     """Session workspaces follow the caller unless an operator opts out.
 
@@ -66,7 +73,7 @@ def test_allow_external_workspace_defaults_to_true():
 @pytest.mark.asyncio
 async def test_prompt_forwards_session_new_cwd_as_workspace():
     backend = RecordingBackend()
-    agent = FlowJetAcpAgent(backend=backend)
+    agent = _agent(backend)
 
     created = await agent.new_session(cwd="/home/dev/project")
     await _prompt(agent, created.sessionId)
@@ -80,10 +87,10 @@ async def test_prompt_forwards_session_new_cwd_as_workspace():
 async def test_prompt_omits_workspace_when_session_has_no_cwd():
     """No cwd means "let the backend choose" — never a fabricated path."""
     backend = RecordingBackend()
-    agent = FlowJetAcpAgent(backend=backend)
+    agent = _agent(backend)
 
-    session_id = "acp-no-cwd"
-    await _prompt(agent, session_id)
+    created = await agent.new_session(cwd="")
+    await _prompt(agent, created.sessionId)
 
     assert "workspace" not in _last_metadata(backend)
 
@@ -91,7 +98,7 @@ async def test_prompt_omits_workspace_when_session_has_no_cwd():
 @pytest.mark.asyncio
 async def test_blank_cwd_is_ignored_rather_than_used_as_a_path():
     backend = RecordingBackend()
-    agent = FlowJetAcpAgent(backend=backend)
+    agent = _agent(backend)
 
     created = await agent.new_session(cwd="   ")
     await _prompt(agent, created.sessionId)
@@ -103,7 +110,12 @@ async def test_blank_cwd_is_ignored_rather_than_used_as_a_path():
 async def test_load_and_resume_record_the_cwd():
     """Reopening a session must restore its workspace, not lose it."""
     backend = RecordingBackend()
-    agent = FlowJetAcpAgent(backend=backend)
+    agent = _agent(backend)
+
+    store = InMemorySessionStore()
+    await store.upsert_record(SessionRecord(session_id="acp-load", cwd="/home/dev/loaded"))
+    await store.upsert_record(SessionRecord(session_id="acp-resume", cwd="/home/dev/resumed"))
+    agent = FlowJetAcpAgent(backend=backend, store=store)
 
     await agent.load_session(cwd="/home/dev/loaded", session_id="acp-load")
     await _prompt(agent, "acp-load")
@@ -117,7 +129,7 @@ async def test_load_and_resume_record_the_cwd():
 @pytest.mark.asyncio
 async def test_fork_records_the_cwd_for_the_new_session():
     backend = RecordingBackend()
-    agent = FlowJetAcpAgent(backend=backend)
+    agent = _agent(backend)
 
     parent = await agent.new_session(cwd="/home/dev/parent")
     forked = await agent.fork_session(session_id=parent.sessionId, cwd="/home/dev/forked")
@@ -130,10 +142,11 @@ async def test_fork_records_the_cwd_for_the_new_session():
 async def test_close_session_forgets_the_cwd():
     """A closed session must not leak its workspace into a later prompt."""
     backend = RecordingBackend()
-    agent = FlowJetAcpAgent(backend=backend)
+    agent = _agent(backend)
 
     created = await agent.new_session(cwd="/home/dev/project")
     await agent.close_session(created.sessionId)
-    await _prompt(agent, created.sessionId)
+    with pytest.raises(RequestError):
+        await _prompt(agent, created.sessionId)
 
-    assert "workspace" not in _last_metadata(backend)
+    assert backend.requests == []

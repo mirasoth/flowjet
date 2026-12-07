@@ -43,6 +43,14 @@ Authoritative terminology reference for flowjet-server RFC specifications.
 | HealthWatchdog | RFC-003 | Periodic dead-worker detection and baseline capacity respawn |
 | InteractionModeGate | RFC-003 | Pins `interaction_mode` per session (first turn wins) |
 | PoolMetrics | RFC-003 | Read-only snapshot of pool utilization and recovery counters |
+| Agent Client Protocol (ACP) | RFC-006 | Editor/IDE-facing agent protocol; flowjet serves it at `/acp` over the `agent-client-protocol` SDK |
+| ACP Surface | RFC-006 | The flowjet server surface that answers ACP methods, alongside the OpenAI-compatible surface |
+| Unstable Protocol | RFC-006 | SDK-gated ACP methods (`session/fork`, `resume`, `close`) enabled by a connection-construction flag |
+| Session Store | RFC-006 | Optional runtime-backend capability for listing sessions and reading persisted history |
+| Session Registry | RFC-006 | Per-connection session state: cwd, mode, config options, title, active run |
+| Session Replay | RFC-006 | Emitting persisted conversation as `session/update` notifications on `session/load` |
+| Approval Escalation | RFC-006 | Host tool-approval gate suspending the graph for a human decision |
+| Elicitation | RFC-006 | ACP-native clarification channel, used in addition to the baseline chunk policy |
 
 ### Deprecated / Avoid
 

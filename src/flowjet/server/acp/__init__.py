@@ -6,6 +6,7 @@ same nano-backed runtime used by the OpenAI-compatible Responses API.
 """
 
 from flowjet.server.acp.agent import FlowJetAcpAgent, build_acp_agent_factory
+from flowjet.server.acp.connection import FlowJetAcpServer
 from flowjet.server.acp.routes import create_acp_router
 
-__all__ = ["FlowJetAcpAgent", "build_acp_agent_factory", "create_acp_router"]
+__all__ = ["FlowJetAcpAgent", "FlowJetAcpServer", "build_acp_agent_factory", "create_acp_router"]

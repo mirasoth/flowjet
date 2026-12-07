@@ -387,6 +387,59 @@ def extract_ask_user_interrupts(
 _extract_ask_user_interrupts = extract_ask_user_interrupts
 
 
+def extract_action_requests(raw: Any) -> tuple[dict[str, Any], ...]:
+    """Pull renderable approval requests from a ``__interrupt__`` payload.
+
+    A host approval gate suspends the graph with an interrupt value shaped like
+    ``{"action_requests": [{"name": ..., "args": ..., "description": ...}],
+    "review_configs": [{"action_name": ..., "allowed_decisions": [...]}],
+    "escalated_rule_id": ...}``. ``ask_user`` interrupts carry none of it, so
+    this stays orthogonal to :func:`extract_ask_user_interrupts`: the
+    clarification channel reads ``questions``, while the ACP approval channel
+    reads these dicts to render a pending tool call.
+
+    Requests are passed through as dicts (any shape is accepted) and enriched
+    with the aligned ``review_configs`` entry's structured fields, which are
+    emitted positionally by the host. Whatever name field is available is
+    normalized to ``tool``/``name`` so consumers need not guess. Malformed
+    values yield an empty tuple rather than raising.
+    """
+    if not isinstance(raw, (list, tuple)):
+        raw = (raw,) if raw is not None else ()
+    requests: list[dict[str, Any]] = []
+    for entry in raw:
+        value: Any = None
+        if hasattr(entry, "value"):
+            value = getattr(entry, "value", None)
+        elif isinstance(entry, dict):
+            value = entry.get("value")
+        if not isinstance(value, dict):
+            continue
+        items = value.get("action_requests")
+        configs = value.get("review_configs")
+        entries = (
+            [item for item in items if isinstance(item, dict)]
+            if isinstance(items, (list, tuple))
+            else []
+        )
+        reviews = (
+            [cfg for cfg in configs if isinstance(cfg, dict)]
+            if isinstance(configs, (list, tuple))
+            else []
+        )
+        for idx in range(max(len(entries), len(reviews))):
+            request = dict(entries[idx]) if idx < len(entries) else {}
+            if idx < len(reviews):
+                for key, cfg_value in reviews[idx].items():
+                    request.setdefault(key, cfg_value)
+            name = request.get("tool") or request.get("name") or request.get("action_name")
+            if isinstance(name, str) and name.strip():
+                request.setdefault("tool", name)
+                request.setdefault("name", name)
+            requests.append(request)
+    return tuple(requests)
+
+
 async def iter_nano_runtime_events(
     agent: Any,
     *,
@@ -508,6 +561,7 @@ async def iter_nano_runtime_events(
                         message="Waiting for input…",
                         questions=questions,
                         interrupt_ids=interrupt_ids,
+                        action_requests=extract_action_requests(data["__interrupt__"]),
                     )
                     continue
                 # Plan steps (todos) and host middleware phases are the only

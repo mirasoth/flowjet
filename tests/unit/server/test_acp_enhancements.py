@@ -89,9 +89,8 @@ async def _run_prompt(
     client = _RecordingClient()
     agent = FlowJetAcpAgent(backend=backend, client=client)
     # Register a session so prompt() has a session_id.
-    await agent.new_session(cwd="/tmp", **{})
-    # Access the session id from the internal set.
-    session_id = next(iter(agent._sessions))
+    created = await agent.new_session(cwd="/tmp", **{})
+    session_id = created.sessionId
     response = await agent.prompt(session_id, [_TextBlock("hello")])
     return agent, client, response
 

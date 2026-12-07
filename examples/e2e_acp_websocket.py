@@ -231,14 +231,14 @@ async def run_sdk_scenario(url: str) -> None:
         assert session_id in ids, "new session should appear in list"
 
         section("ACP SDK → session/set_mode")
-        mode_resp = await conn.set_session_mode(session_id=session_id, mode_id="default")
+        mode_resp = await conn.set_session_mode(session_id=session_id, mode_id="ask")
         print(f"  set_mode ok (type={type(mode_resp).__name__})")
 
         section("ACP SDK → session/set_config_option")
         config_resp = await conn.set_config_option(
-            config_id="verbosity",
+            config_id="clarification_format",
             session_id=session_id,
-            value="verbose",
+            value="both",
         )
         print(f"  set_config_option ok (type={type(config_resp).__name__})")
 
@@ -292,49 +292,30 @@ async def run_sdk_scenario(url: str) -> None:
         load_resp = await conn.load_session(cwd="/tmp", session_id=session_id)
         print(f"  load_session ok (type={type(load_resp).__name__})")
 
-        # session/fork, session/resume, and session/close are marked
-        # ``unstable`` in the ACP router.  The server-side ConnectionState
-        # does not enable ``use_unstable_protocol``, so these methods return
-        # ``method_not_found``.  We verify that here and test them via raw
-        # JSON-RPC in the second scenario.
+        # RFC-006 §5.1: flowjet owns the connection construction and enables
+        # the unstable protocol by default, so these methods are reachable.
         from acp.exceptions import RequestError
 
-        section("ACP SDK → session/fork (unstable → method_not_found)")
-        try:
-            await conn.fork_session(session_id=session_id, cwd="/tmp")
-            raise AssertionError("expected method_not_found for unstable session/fork")
-        except RequestError as exc:
-            assert exc.code == -32601, f"expected method_not_found (-32601), got {exc.code}"
-            print(
-                f"  session/fork → method_not_found (code {exc.code})"
-                " — expected for unstable method"
-            )
+        section("ACP SDK → session/fork (unstable enabled)")
+        fork_resp = await conn.fork_session(session_id=session_id, cwd="/tmp")
+        assert fork_resp.session_id != session_id
+        print(f"  session/fork → {fork_resp.session_id}")
 
-        section("ACP SDK → session/resume (unstable → method_not_found)")
-        try:
-            await conn.resume_session(session_id="acp-test", cwd="/tmp")
-            raise AssertionError("expected method_not_found for unstable session/resume")
-        except RequestError as exc:
-            assert exc.code == -32601
-            print(
-                f"  session/resume → method_not_found (code {exc.code})"
-                " — expected for unstable method"
-            )
+        section("ACP SDK → session/resume (unstable enabled)")
+        await conn.resume_session(session_id=session_id, cwd="/tmp")
+        print("  session/resume ok")
 
-        section("ACP SDK → authenticate")
-        auth_resp = await conn.authenticate(method_id="none")
-        print(f"  authenticate ok (type={type(auth_resp).__name__})")
-
-        section("ACP SDK → session/close (unstable → method_not_found)")
+        section("ACP SDK → authenticate (auth_required)")
         try:
-            await conn.close_session(session_id=session_id)
-            raise AssertionError("expected method_not_found for unstable session/close")
+            await conn.authenticate(method_id="none")
+            raise AssertionError("expected authentication-required error")
         except RequestError as exc:
-            assert exc.code == -32601
-            print(
-                f"  session/close → method_not_found (code {exc.code})"
-                " — expected for unstable method"
-            )
+            assert exc.code == -32000, f"expected -32000, got {exc.code}"
+            print(f"  authenticate → code {exc.code}")
+
+        section("ACP SDK → session/close (unstable enabled)")
+        await conn.close_session(session_id=session_id)
+        print("  session/close ok")
 
         await conn.close()
         await transport.close()
@@ -447,18 +428,7 @@ async def run_raw_jsonrpc_scenario(url: str) -> None:
     sessions = msgs[-1]["result"]["sessions"]
     print(f"  session/list → {len(sessions)} session(s)")
 
-    section("RAW JSON-RPC → session/close (unstable → method_not_found)")
-    await _send_jsonrpc(
-        ws,
-        {"jsonrpc": "2.0", "id": 5, "method": "session/close", "params": {"sessionId": session_id}},
-    )
-    msgs = await _recv_until(ws, lambda m: m.get("id") == 5)
-    resp = msgs[-1]
-    assert "error" in resp, f"expected method_not_found error for session/close, got {resp}"
-    assert resp["error"]["code"] == -32601, f"expected -32601, got {resp['error']['code']}"
-    print("  session/close → method_not_found (code -32601) — expected for unstable method")
-
-    section("RAW JSON-RPC → session/fork (unstable → method_not_found)")
+    section("RAW JSON-RPC → session/fork (unstable enabled)")
     await _send_jsonrpc(
         ws,
         {
@@ -473,11 +443,10 @@ async def run_raw_jsonrpc_scenario(url: str) -> None:
     )
     msgs = await _recv_until(ws, lambda m: m.get("id") == 6)
     resp = msgs[-1]
-    assert "error" in resp, f"expected method_not_found for session/fork, got {resp}"
-    assert resp["error"]["code"] == -32601
-    print("  session/fork → method_not_found (code -32601) — expected for unstable method")
+    assert "result" in resp, f"expected session/fork to succeed, got {resp}"
+    print("  session/fork → ok")
 
-    section("RAW JSON-RPC → session/resume (unstable → method_not_found)")
+    section("RAW JSON-RPC → session/resume (unstable enabled)")
     await _send_jsonrpc(
         ws,
         {
@@ -492,9 +461,17 @@ async def run_raw_jsonrpc_scenario(url: str) -> None:
     )
     msgs = await _recv_until(ws, lambda m: m.get("id") == 7)
     resp = msgs[-1]
-    assert "error" in resp, f"expected method_not_found for session/resume, got {resp}"
-    assert resp["error"]["code"] == -32601
-    print("  session/resume → method_not_found (code -32601) — expected for unstable method")
+    assert "result" in resp, f"expected session/resume to succeed, got {resp}"
+    print("  session/resume → ok")
+
+    section("RAW JSON-RPC → session/close (unstable enabled)")
+    await _send_jsonrpc(
+        ws,
+        {"jsonrpc": "2.0", "id": 9, "method": "session/close", "params": {"sessionId": session_id}},
+    )
+    msgs = await _recv_until(ws, lambda m: m.get("id") == 9)
+    assert "result" in msgs[-1], f"expected session/close to succeed, got {msgs[-1]}"
+    print("  session/close → ok")
 
     section("RAW JSON-RPC → unknown method → method_not_found")
     await _send_jsonrpc(

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,13 +13,15 @@ from fastapi.responses import JSONResponse
 from flowjet import __version__
 from flowjet.core.agent.wiring import ServerRuntimeBuilder
 from flowjet.core.protocol import RuntimeBackend
-from flowjet.server.acp import build_acp_agent_factory, create_acp_router
+from flowjet.server.acp import FlowJetAcpServer, build_acp_agent_factory, create_acp_router
 from flowjet.server.config import Settings
 from flowjet.server.http.auth import require_api_key
 from flowjet.server.openai_compat.errors import OpenAIError, error_body
 from flowjet.server.openai_compat.routes import create_router
 from flowjet.server.openai_compat.service import ResponseService
 from flowjet.server.openai_compat.store import InMemoryRunStore
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from flowjet.core.runtime.isolation.workspace import (
@@ -92,13 +95,14 @@ def build_workspace_resolver(
 def create_app(
     settings: Settings | None = None,
     backend: RuntimeBackend | None = None,
+    session_store: Any | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     backend = backend or build_backend(settings)
-    store = InMemoryRunStore()
+    run_store = InMemoryRunStore()
     service = ResponseService(
         backend=backend,
-        store=store,
+        store=run_store,
         clarification_format=settings.clarification_format,
     )
 
@@ -109,6 +113,16 @@ def create_app(
         acp_server = getattr(app.state, "acp_server", None)
         if acp_server is not None:
             await acp_server.registry.close_all()
+        # The session store may be injected (or attached to the backend);
+        # close it without letting a failure disrupt the rest of teardown.
+        close_store = getattr(store, "close", None)
+        if callable(close_store):
+            try:
+                result = close_store()
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception:
+                logger.exception("failed to close session store")
         shutdown = getattr(app.state.backend, "shutdown", None)
         if shutdown is not None:
             result = shutdown()
@@ -152,14 +166,20 @@ def create_app(
     app.include_router(create_router(auth_dependency=auth))
 
     # ACP (Agent Client Protocol) over WebSocket at /acp.
-    from acp.http.server import AcpServer
-
+    store = session_store if session_store is not None else getattr(backend, "session_store", None)
     acp_agent_factory = build_acp_agent_factory(
-        backend, clarification_format=settings.clarification_format
+        backend,
+        clarification_format=settings.clarification_format,
+        store=store,
+        use_unstable_protocol=settings.acp_unstable_protocol,
+        approval_timeout=settings.acp_approval_timeout,
+        session_page_size=settings.acp_session_page_size,
     )
-    acp_server = AcpServer(acp_agent_factory)
+    acp_server = FlowJetAcpServer(
+        acp_agent_factory, use_unstable_protocol=settings.acp_unstable_protocol
+    )
     app.state.acp_server = acp_server
-    app.include_router(create_acp_router(acp_server))
+    app.include_router(create_acp_router(acp_server, api_key=settings.api_key))
 
     @app.get("/")
     async def root() -> dict:

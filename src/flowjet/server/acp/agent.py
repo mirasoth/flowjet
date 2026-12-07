@@ -1,22 +1,22 @@
 """FlowJetAcpAgent — bridges the ACP ``Agent`` protocol to a RuntimeBackend.
 
 Each ACP connection gets a fresh ``FlowJetAcpAgent`` (via the agent factory).
-The agent maps ACP session lifecycle + ``session/prompt`` calls onto the same
-``RuntimeBackend.stream_run`` used by the OpenAI-compatible Responses API,
-streaming progress / tool / output events back as ACP session notifications.
+A per-connection :class:`SessionRegistry` owns session state; persisted thread
+state and session metadata come from the optional ``SessionStore`` capability.
 
-The client's working directory is part of the session setup, so it is captured
-on ``session/new`` / ``load`` / ``resume`` / ``fork`` and replayed as
-``RunRequest.metadata["workspace"]`` on each turn — that is what makes an ACP
-session run in the client's project rather than in a hashed workspace.
+RFC-006 contract: every routed method is answered, every advertised capability
+is implemented, and everything unsupported is rejected loudly.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Literal
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal, cast
 
+from acp.exceptions import RequestError
 from acp.helpers import (
     embedded_text_resource,
     plan_entry,
@@ -27,9 +27,13 @@ from acp.helpers import (
     update_agent_message_text,
     update_agent_thought,
     update_agent_thought_text,
+    update_available_commands,
+    update_current_mode,
     update_plan,
     update_tool_call,
+    update_user_message,
 )
+from acp.meta import PROTOCOL_VERSION
 
 from flowjet.core.events import (
     InterruptWaiting,
@@ -44,9 +48,11 @@ from flowjet.core.events import (
     ToolStarted,
     UsageInfo,
 )
-from flowjet.core.ids import new_acp_id, short_hex
+from flowjet.core.ids import new_acp_id, new_message_id, short_hex
 from flowjet.core.protocol import RuntimeBackend
+from flowjet.core.sessions import HistoryEntry, SessionRecord, SessionStore
 from flowjet.server import __version__ as flowjet_version
+from flowjet.server.acp.session import SessionRegistry, SessionState
 from flowjet.server.clarification import (
     CLARIFICATION_URI_PREFIX,
     ClarificationFormat,
@@ -63,6 +69,13 @@ logger = logging.getLogger(__name__)
 __all__ = ["FlowJetAcpAgent", "build_acp_agent_factory"]
 
 
+_MODES = ("agent", "ask")
+_CONFIG_ID = "clarification_format"
+_CONFIG_VALUES = ("markdown", "json", "both")
+_TITLE_LIMIT = 72
+_EXTENSION_NAMESPACE = "flowjet/"
+
+
 def _extract_prompt_text(prompt: list[Any]) -> str:
     """Flatten ACP content blocks into a single text string."""
     parts: list[str] = []
@@ -70,7 +83,27 @@ def _extract_prompt_text(prompt: list[Any]) -> str:
         text = getattr(block, "text", None)
         if isinstance(text, str) and text:
             parts.append(text)
+            continue
+        block_type = getattr(block, "type", None)
+        if block_type == "resource":
+            resource = getattr(block, "resource", None)
+            value = getattr(resource, "text", None)
+            if isinstance(value, str) and value:
+                parts.append(value)
+            else:
+                uri = getattr(resource, "uri", None)
+                if isinstance(uri, str) and uri:
+                    parts.append(uri)
+        elif block_type == "resource_link":
+            uri = getattr(block, "uri", None)
+            if isinstance(uri, str) and uri:
+                parts.append(uri)
     return "\n".join(parts)
+
+
+def _clean_cwd(cwd: str | None) -> str:
+    """A blank working directory is absent, never a fabricated path."""
+    return cwd.strip() if isinstance(cwd, str) else ""
 
 
 def _extract_prompt_attachments(prompt: list[Any]) -> list[dict[str, str]]:
@@ -175,12 +208,6 @@ def _infer_tool_kind(tool_name: str) -> str:
 def _raw_to_plan_entries(raw: dict[str, Any] | None) -> list[Any] | None:
     """Convert a ``soothe.step.progress`` raw payload to ACP plan entries.
 
-    The soothe runtime emits todo/step progress as ``Progress`` events with
-    ``raw`` payloads containing ``soothe.step.progress`` data (step number,
-    total steps, current todo text).  This projects that structured data
-    into ACP ``AgentPlanUpdate`` entries so ACP clients can render a
-    structured plan/todo list.
-
     Returns ``None`` when the raw payload is not a step-progress event.
     """
     if not raw:
@@ -195,7 +222,6 @@ def _raw_to_plan_entries(raw: dict[str, Any] | None) -> list[Any] | None:
     status = str(raw.get("status") or "").strip()
     if not steps or not isinstance(steps, int):
         return None
-    # Build a list of plan entries representing the todo list state.
     entries: list[Any] = []
     for i in range(1, steps + 1):
         if i == step:
@@ -225,11 +251,7 @@ def _raw_to_plan_entries(raw: dict[str, Any] | None) -> list[Any] | None:
 
 
 def _tool_locations(args: dict[str, Any] | None) -> list[Any] | None:
-    """Extract ACP ``ToolCallLocation`` entries from tool args.
-
-    Looks for common path-like keys (``file_path``, ``path``,
-    ``target_file``) and converts them to ``ToolCallLocation`` objects.
-    """
+    """Extract ACP ``ToolCallLocation`` entries from tool args."""
     if not args:
         return None
     from acp.schema import ToolCallLocation
@@ -253,14 +275,7 @@ def _clarification_message_chunk(
     questions: tuple[dict[str, Any], ...],
     interrupt_ids: tuple[str, ...],
 ) -> Any:
-    """Build the structured ``ask_user`` chunk for the ACP surface.
-
-    An ``agent_message_chunk`` whose content is an embedded JSON resource
-    block — the ACP-native structured channel. Frontends discriminate on
-    ``content.type == "resource"`` plus the ``application/json`` mime type
-    (the ``flowjet://clarification/`` URI prefix carries the primary interrupt
-    id for correlation); generic hosts render it as an embedded resource.
-    """
+    """Build the structured ``ask_user`` chunk for the ACP surface."""
     payload = build_clarification_payload(questions, interrupt_ids)
     primary_id = payload["interrupt_ids"][0] if payload["interrupt_ids"] else short_hex()
     return update_agent_message(
@@ -274,42 +289,170 @@ def _clarification_message_chunk(
     )
 
 
+@dataclass(slots=True)
+class _TurnContext:
+    stop_reason: Literal["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"] = (
+        "end_turn"
+    )
+    output_text: str = ""
+    usage: UsageInfo | None = None
+    denied: bool = False
+    saw_output: bool = False
+    tool_refresh_thoughts: set[str] | None = None
+
+
 class FlowJetAcpAgent:
-    """ACP ``Agent`` backed by a flowjet ``RuntimeBackend``.
-
-    The agent is stateless across connections — each ``session/new`` mints a
-    fresh session id and each ``session/prompt`` drives one ``stream_run``.
-    Session→thread continuity is delegated to the backend's persistence layer
-    (the session id is passed as ``RunRequest.session`` / thread_id).
-
-    The one piece of per-session state kept here is the workspace: ACP carries
-    the client's working directory on the session-setup calls (``session/new``,
-    ``load``, ``resume``, ``fork``) but not on ``session/prompt``, so the cwd is
-    recorded when the session is established and replayed as
-    ``RunRequest.metadata["workspace"]`` on every turn.
-    """
+    """ACP ``Agent`` backed by a flowjet ``RuntimeBackend``."""
 
     def __init__(
         self,
         backend: RuntimeBackend,
         client: Client | None = None,
+        registry: SessionRegistry | None = None,
+        *,
+        store: SessionStore | None = None,
         clarification_format: ClarificationFormat = "markdown",
+        use_unstable_protocol: bool = True,
+        approval_timeout: float = 300.0,
+        session_page_size: int = 50,
     ) -> None:
         self._backend = backend
         self._client = client
+        self._registry = registry or SessionRegistry()
+        self._store = store
         self._clarification_format: ClarificationFormat = clarification_format
-        self._sessions: set[str] = set()
-        # Session id → the cwd the client asked that session to run in.
-        self._session_cwd: dict[str, str] = {}
-        # Track active prompt tasks so session/cancel can interrupt them.
-        self._active_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._use_unstable_protocol = use_unstable_protocol
+        self._approval_timeout = approval_timeout
+        self._session_page_size = max(1, session_page_size)
+        self._client_capabilities: Any | None = None
+        self._client_info: Any | None = None
+        self._store_available = False
 
-    def _remember_cwd(self, session_id: str, cwd: str | None) -> None:
-        """Record the session's workspace, ignoring an absent or blank cwd."""
-        if isinstance(cwd, str) and cwd.strip():
-            self._session_cwd[session_id] = cwd.strip()
+    # -- store / capabilities ------------------------------------------------
 
-    # -- ACP Agent protocol ------------------------------------------------
+    async def _store_ready(self) -> bool:
+        if self._store is None:
+            return False
+        ensure = getattr(self._store, "ensure_open", None)
+        if callable(ensure):
+            try:
+                opened = await ensure()
+            except Exception:  # noqa: BLE001
+                logger.debug("session store could not be opened", exc_info=True)
+                return False
+            if not opened:
+                return False
+        return bool(getattr(self._store, "available", True))
+
+    def _cap(self, name: str) -> Any:
+        caps = self._client_capabilities
+        return getattr(caps, name, None) if caps is not None else None
+
+    def _degraded(self) -> RequestError:
+        return RequestError.internal_error({"details": "session store unavailable"})
+
+    async def _require_store(self) -> SessionStore:
+        if self._store is None or not await self._store_ready():
+            raise self._degraded()
+        return self._store
+
+    def _record(self, state: SessionState) -> SessionRecord:
+        return SessionRecord(
+            session_id=state.session_id,
+            cwd=state.cwd,
+            additional_directories=state.additional_directories,
+            title=state.title,
+            mode=state.mode,
+            config_values=dict(state.config_values),
+        )
+
+    async def _persist(self, state: SessionState) -> None:
+        upsert = getattr(self._store, "upsert_record", None)
+        if callable(upsert):
+            await upsert(self._record(state))
+
+    async def _load_record(self, session_id: str) -> SessionRecord | None:
+        getter = getattr(self._store, "get_record", None)
+        if callable(getter):
+            return await getter(session_id)
+        return None
+
+    def _mcp_guard(self, mcp_servers: list[Any] | None) -> None:
+        if not mcp_servers:
+            return
+        names: list[str] = []
+        for server in mcp_servers:
+            name = getattr(server, "name", None) or getattr(server, "id", None)
+            if name is None and isinstance(server, dict):
+                name = server.get("name") or server.get("id")
+            names.append(str(name) if name else "unnamed")
+        raise RequestError.invalid_params(
+            {"reason": "mcp_servers_unsupported", "unsupported": names}
+        )
+
+    def _modes(self, state: SessionState) -> Any:
+        from acp.schema import SessionMode, SessionModeState
+
+        return SessionModeState(
+            current_mode_id=state.mode,
+            available_modes=[
+                SessionMode(id="agent", name="Agent", description="Autonomous execution"),
+                SessionMode(id="ask", name="Ask", description="Ask before mutating tools"),
+            ],
+        )
+
+    def _config_options(self, state: SessionState) -> list[Any]:
+        from acp.schema import SessionConfigOptionSelect, SessionConfigSelectOption
+
+        current = str(state.config_values.get(_CONFIG_ID, self._clarification_format))
+        return [
+            SessionConfigOptionSelect(
+                id=_CONFIG_ID,
+                name="Clarification format",
+                description="How ask_user questions are delivered",
+                category="model_config",
+                current_value=current,
+                options=[
+                    SessionConfigSelectOption(value=value, name=value) for value in _CONFIG_VALUES
+                ],
+                type="select",
+            )
+        ]
+
+    async def _emit(self, state: SessionState, update: Any) -> None:
+        """Serialize session/update emission per session (RFC-006 §6.1)."""
+        async with state.emit_lock:
+            if self._client is not None:
+                await self._client.session_update(state.session_id, update)
+
+    async def _establish(self, state: SessionState) -> None:
+        if state.established:
+            return
+        state.established = True
+        await self._emit(state, update_available_commands([]))
+
+    async def _derive_title(self, state: SessionState, text: str) -> None:
+        if state.title is not None or not text.strip():
+            return
+        from acp.schema import SessionInfoUpdate
+
+        title = " ".join(text.split())[:_TITLE_LIMIT]
+        state.title = title
+        await self._emit(
+            state,
+            SessionInfoUpdate(
+                title=title,
+                updated_at=datetime.now(UTC).isoformat(),
+                session_update="session_info_update",
+            ),
+        )
+        await self._persist(state)
+
+    def _chunk(self, update: Any, state: SessionState) -> Any:
+        update.message_id = state.message_id
+        return update
+
+    # -- ACP Agent protocol --------------------------------------------------
 
     def on_connect(self, conn: Client) -> None:
         """Called by the ACP SDK when the client connection is ready."""
@@ -322,14 +465,42 @@ class FlowJetAcpAgent:
         client_info: Any | None = None,
         **kwargs: Any,
     ) -> Any:
-        from acp.meta import PROTOCOL_VERSION
-        from acp.schema import AgentCapabilities, Implementation, InitializeResponse
+        from acp.schema import (
+            AgentCapabilities,
+            Implementation,
+            InitializeResponse,
+            McpCapabilities,
+            PromptCapabilities,
+            SessionAdditionalDirectoriesCapabilities,
+            SessionCapabilities,
+            SessionCloseCapabilities,
+            SessionForkCapabilities,
+            SessionListCapabilities,
+            SessionResumeCapabilities,
+        )
 
+        self._client_capabilities = client_capabilities
+        self._client_info = client_info
+        self._store_available = await self._store_ready()
         version = protocol_version if protocol_version <= PROTOCOL_VERSION else PROTOCOL_VERSION
+        session_caps = SessionCapabilities()
+        if self._store_available:
+            session_caps = SessionCapabilities(
+                list=SessionListCapabilities(),
+                additional_directories=SessionAdditionalDirectoriesCapabilities(),
+                fork=SessionForkCapabilities() if self._use_unstable_protocol else None,
+                resume=SessionResumeCapabilities() if self._use_unstable_protocol else None,
+                close=SessionCloseCapabilities() if self._use_unstable_protocol else None,
+            )
         return InitializeResponse(
             protocol_version=version,
             agent_capabilities=AgentCapabilities(
-                load_session=True,
+                load_session=self._store_available,
+                prompt_capabilities=PromptCapabilities(
+                    image=True, embedded_context=True, audio=False
+                ),
+                mcp_capabilities=McpCapabilities(http=False, sse=False, acp=False),
+                session_capabilities=session_caps,
             ),
             agent_info=Implementation(
                 name="flowjet-server",
@@ -347,10 +518,21 @@ class FlowJetAcpAgent:
     ) -> Any:
         from acp.schema import NewSessionResponse
 
+        self._mcp_guard(mcp_servers)
         session_id = new_acp_id()
-        self._sessions.add(session_id)
-        self._remember_cwd(session_id, cwd)
-        return NewSessionResponse(session_id=session_id)
+        state = self._registry.create(
+            session_id,
+            cwd=_clean_cwd(cwd),
+            additional_directories=tuple(additional_directories or ()),
+            config_values={_CONFIG_ID: self._clarification_format},
+        )
+        await self._persist(state)
+        await self._establish(state)
+        return NewSessionResponse(
+            session_id=session_id,
+            modes=self._modes(state),
+            config_options=self._config_options(state),
+        )
 
     async def load_session(
         self,
@@ -362,34 +544,130 @@ class FlowJetAcpAgent:
     ) -> Any:
         from acp.schema import LoadSessionResponse
 
-        self._sessions.add(session_id)
-        self._remember_cwd(session_id, cwd)
-        return LoadSessionResponse()
+        self._mcp_guard(mcp_servers)
+        store = await self._require_store()
+        record = await self._load_record(session_id)
+        if record is None:
+            raise RequestError.resource_not_found(uri=session_id)
+        state = self._registry.get(session_id)
+        if state is None:
+            state = self._registry.create(
+                session_id,
+                cwd=record.cwd or cwd,
+                additional_directories=record.additional_directories,
+                mode=record.mode or "agent",
+                config_values=dict(record.config_values),
+                title=record.title,
+            )
+        else:
+            state.cwd = record.cwd or cwd
+        await self._establish(state)
+        for entry in await store.read_history(session_id):
+            update = self._history_update(entry, state)
+            if update is not None:
+                await self._emit(state, update)
+        return LoadSessionResponse(
+            modes=self._modes(state), config_options=self._config_options(state)
+        )
+
+    def _history_update(self, entry: HistoryEntry, state: SessionState) -> Any:
+        if entry.kind == "user" and entry.text:
+            return self._chunk(update_user_message(text_block(entry.text)), state)
+        if entry.kind == "agent" and entry.text:
+            return self._chunk(update_agent_message_text(entry.text), state)
+        if entry.kind == "thought" and entry.text:
+            return self._chunk(update_agent_thought_text(entry.text), state)
+        if entry.kind == "tool_call":
+            return start_tool_call(
+                tool_call_id=entry.tool_call_id or short_hex(),
+                title=entry.title or "tool",
+                status="completed",
+            )
+        if entry.kind == "tool_result":
+            return update_tool_call(
+                tool_call_id=entry.tool_call_id or short_hex(),
+                status=cast(
+                    "Literal['pending', 'in_progress', 'completed', 'failed']",
+                    entry.status
+                    if entry.status in ("pending", "in_progress", "completed", "failed")
+                    else "completed",
+                ),
+                raw_output=entry.raw_output,
+            )
+        return None
 
     async def list_sessions(
         self, cwd: str | None = None, cursor: str | None = None, **kwargs: Any
     ) -> Any:
         from acp.schema import ListSessionsResponse, SessionInfo
 
-        sessions = [SessionInfo(session_id=sid, cwd=cwd or ".") for sid in sorted(self._sessions)]
-        return ListSessionsResponse(sessions=sessions)
+        store = await self._require_store()
+        page = await store.list_sessions(cwd=cwd, cursor=cursor, limit=self._session_page_size)
+        sessions = [
+            SessionInfo(
+                session_id=record.session_id,
+                cwd=record.cwd,
+                additional_directories=list(record.additional_directories) or None,
+                title=record.title,
+                updated_at=record.updated_at,
+            )
+            for record in page.sessions
+        ]
+        return ListSessionsResponse(sessions=sessions, next_cursor=page.next_cursor)
 
     async def set_session_mode(self, session_id: str, mode_id: str, **kwargs: Any) -> Any:
         from acp.schema import SetSessionModeResponse
 
+        state = self._registry.require(session_id)
+        if mode_id not in _MODES:
+            raise RequestError.invalid_params({"reason": "unknown_mode", "modeId": mode_id})
+        if state.mode_pinned and mode_id != state.mode:
+            raise RequestError.invalid_params({"reason": "interaction_mode_conflict"})
+        if mode_id != state.mode:
+            state.mode = mode_id
+            await self._emit(state, update_current_mode(mode_id))
+            await self._persist(state)
         return SetSessionModeResponse()
 
     async def set_config_option(
         self, config_id: str, session_id: str, value: str | bool, **kwargs: Any
     ) -> Any:
-        from acp.schema import SetSessionConfigOptionResponse
+        from acp.schema import ConfigOptionUpdate, SetSessionConfigOptionResponse
 
-        # flowjet-server does not expose configurable session options yet;
-        # return an empty list so the response validates against the schema.
-        return SetSessionConfigOptionResponse(config_options=[])
+        state = self._registry.require(session_id)
+        if config_id != _CONFIG_ID or not isinstance(value, str) or value not in _CONFIG_VALUES:
+            raise RequestError.invalid_params(
+                {"reason": "unknown_config_option", "configId": config_id}
+            )
+        state.config_values[_CONFIG_ID] = value
+        options = self._config_options(state)
+        await self._emit(
+            state,
+            ConfigOptionUpdate(config_options=options, session_update="config_option_update"),
+        )
+        await self._persist(state)
+        return SetSessionConfigOptionResponse(config_options=options)
 
     async def authenticate(self, method_id: str, **kwargs: Any) -> Any:
-        return None
+        raise RequestError.auth_required()
+
+    # -- turn projection -----------------------------------------------------
+
+    def _validate_prompt_blocks(self, prompt: list[Any]) -> None:
+        for block in prompt:
+            if getattr(block, "type", None) == "audio":
+                raise RequestError.invalid_params({"reason": "audio_not_supported"})
+
+    async def _emit_user_blocks(self, state: SessionState, prompt: list[Any]) -> None:
+        for block in prompt:
+            try:
+                await self._emit(state, self._chunk(update_user_message(block), state))
+            except Exception:  # noqa: BLE001
+                text = getattr(block, "text", None)
+                if isinstance(text, str) and text:
+                    await self._emit(
+                        state, self._chunk(update_user_message(text_block(text)), state)
+                    )
 
     async def prompt(
         self,
@@ -399,24 +677,22 @@ class FlowJetAcpAgent:
     ) -> Any:
         from acp.schema import PromptResponse, Usage
 
-        client = self._client
+        state = self._registry.require(session_id)
+        if state.in_flight:
+            raise RequestError.invalid_request({"reason": "turn_in_flight"})
+        self._validate_prompt_blocks(prompt)
+        state.in_flight = True
+        state.mode_pinned = True
+        state.message_id = new_message_id()
         input_text = _extract_prompt_text(prompt)
         models = await self._backend.list_models()
-        model = (
-            models[0].id if models else "default"
-        )  # The cwd arrives on the session-setup calls, not on session/prompt, so
-        # replay what this session was created with. Without it the backend
-        # falls back to a hashed workspace under FLOWJET_HOME and the client's
-        # project directory never reaches the agent.
+        model = models[0].id if models else "default"
         metadata: dict[str, Any] = {"source": "acp"}
-        session_cwd = self._session_cwd.get(session_id)
-        if session_cwd:
-            metadata["workspace"] = session_cwd
-        # Pass through emit_tools so the fake adapter emits tool-call events
-        # during E2E testing (the real nano adapter ignores this flag).
+        if state.cwd:
+            metadata["workspace"] = state.cwd
+        metadata["interaction_mode"] = state.mode
         if kwargs.get("emit_tools"):
             metadata["emit_tools"] = True
-
         request = RunRequest(
             model=model,
             input_text=input_text,
@@ -425,205 +701,283 @@ class FlowJetAcpAgent:
             metadata=metadata,
             attachments=tuple(_extract_prompt_attachments(prompt)) or None,
         )
+        state.run_id = request.run_id
+        ctx = _TurnContext(tool_refresh_thoughts=set())
+        await self._emit_user_blocks(state, prompt)
+        await self._derive_title(state, input_text)
 
-        output_text = ""
-        # Tool calls whose in-flight arg refresh already produced one
-        # agent_thought_chunk (see the Progress branch in _drive).
-        tool_refresh_thoughts: set[str] = set()
-        # ACP PromptResponse.stop_reason is a closed Literal — keep the local
-        # typed the same way so assignments cannot drift outside the enum.
-        stop_reason: Literal[
-            "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"
-        ] = "end_turn"
-        usage_info: UsageInfo | None = None
+        task = asyncio.ensure_future(self._drive(state, request, ctx))
+        state.task = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            ctx.stop_reason = "cancelled"
+        finally:
+            state.task = None
+            state.run_id = None
+            state.in_flight = False
 
-        async def _drive() -> None:
-            nonlocal output_text, usage_info, stop_reason
-            async for event in self._backend.stream_run(request):
+        usage = None
+        if ctx.usage is not None:
+            usage = Usage(
+                total_tokens=ctx.usage.total_tokens,
+                input_tokens=ctx.usage.input_tokens,
+                output_tokens=ctx.usage.output_tokens,
+                cached_read_tokens=ctx.usage.cache_read_tokens,
+                cached_write_tokens=ctx.usage.cache_creation_tokens,
+            )
+        return PromptResponse(stop_reason=ctx.stop_reason, usage=usage)
+
+    async def _drive(self, state: SessionState, request: RunRequest, ctx: _TurnContext) -> None:
+        """Project runtime events, resuming an approval escalation in-turn."""
+        current = request
+        while True:
+            pending: InterruptWaiting | None = None
+            async for event in self._backend.stream_run(current):
                 if isinstance(event, RunStarted):
-                    if client is not None:
-                        await client.session_update(
-                            session_id,
+                    await self._emit(
+                        state,
+                        self._chunk(
                             update_agent_thought_text(
                                 f"Run {event.run_id} started on {event.model}"
                             ),
-                        )
+                            state,
+                        ),
+                    )
                 elif isinstance(event, Progress):
-                    # Enhancement 5: project step-progress raw payloads into
-                    # ACP AgentPlanUpdate so clients can render a structured
-                    # plan/todo list.
-                    plan_entries = _raw_to_plan_entries(event.raw)
-                    if client is not None and plan_entries is not None:
-                        await client.session_update(
-                            session_id,
-                            update_plan(plan_entries),
-                        )
-                    raw = event.raw if isinstance(event.raw, dict) else None
-                    tool_refresh = raw is not None and raw.get("type") == "soothe.tool.started"
-                    if tool_refresh and raw is not None and client is not None:
-                        # Enhancement 7: project in-flight tool-arg refreshes
-                        # into ToolCallProgress (status="in_progress",
-                        # raw_input=streamed args) so clients render the tool
-                        # call while it streams/executes — not only at
-                        # completion. The bridge rate-limits refreshes per
-                        # call, so this fires a bounded number of times.
-                        args = raw.get("args") if isinstance(raw.get("args"), dict) else None
-                        call_id = str(raw.get("tool_call_id") or "").strip()
-                        tool_name = str(raw.get("tool") or "").strip()
-                        if call_id or tool_name:
-                            await client.session_update(
-                                session_id,
-                                update_tool_call(
-                                    tool_call_id=call_id or tool_name,
-                                    status="in_progress",
-                                    locations=_tool_locations(args),
-                                    raw_input=_tool_raw_input(args),
-                                ),
-                            )
-                    # Enhancement 6: pass the raw payload through to the
-                    # agent_thought_chunk _meta so ACP clients that understand
-                    # the soothe vocabulary can render richer status lines.
-                    # Tool-arg refreshes skip this after the first one per
-                    # call: the ToolCallProgress above already carries the
-                    # args, and repeating the one-line summary would flood
-                    # the thought log at refresh cadence.
-                    if client is not None:
-                        thought_key = (
-                            str((raw or {}).get("tool_call_id") or (raw or {}).get("tool") or "")
-                            if tool_refresh
-                            else None
-                        )
-                        if thought_key is not None and thought_key in tool_refresh_thoughts:
-                            continue
-                        if thought_key is not None:
-                            tool_refresh_thoughts.add(thought_key)
-                        thought = update_agent_thought(text_block(event.message))
-                        if event.raw:
-                            thought.field_meta = event.raw
-                        await client.session_update(session_id, thought)
+                    await self._project_progress(state, event, ctx)
                 elif isinstance(event, Narration):
-                    # Enhancement 1: stream live narration (uncommitted text
-                    # between tool calls) as agent_thought_chunk so ACP clients
-                    # see the agent's intermediate reasoning ("Let me look that
-                    # up.") instead of silence until the final answer.
-                    if client is not None and event.text:
-                        await client.session_update(
-                            session_id,
-                            update_agent_thought_text(event.text),
+                    if event.text:
+                        await self._emit(
+                            state, self._chunk(update_agent_thought_text(event.text), state)
                         )
                 elif isinstance(event, ToolStarted):
-                    # Enhancement 3: pass tool args as raw_input and extract
-                    # file-path locations so ACP clients can show rich tool
-                    # metadata (file paths, diffs, terminal refs).
-                    # Enhancement 4: infer tool kind (read/edit/execute/search)
-                    # from the tool name instead of always "other".
-                    if client is not None:
-                        await client.session_update(
-                            session_id,
-                            start_tool_call(
-                                tool_call_id=event.call_id or event.tool,
-                                title=event.tool,
-                                kind=_infer_tool_kind(event.tool),  # type: ignore[arg-type]
-                                status="in_progress",
-                                locations=_tool_locations(event.args),
-                                raw_input=_tool_raw_input(event.args),
-                            ),
-                        )
+                    await self._emit(
+                        state,
+                        start_tool_call(
+                            tool_call_id=event.call_id or event.tool,
+                            title=event.tool,
+                            kind=_infer_tool_kind(event.tool),  # type: ignore[arg-type]
+                            status="in_progress",
+                            locations=_tool_locations(event.args),
+                            raw_input=_tool_raw_input(event.args),
+                        ),
+                    )
                 elif isinstance(event, ToolCompleted):
-                    # Enhancement 3: pass tool result detail/preview as
-                    # raw_output so ACP clients can show tool results inline.
-                    if client is not None:
-                        raw_output = None
-                        if event.detail:
-                            raw_output = {"detail": event.detail, "preview": event.preview}
-                        elif event.preview:
-                            raw_output = {"preview": event.preview}
-                        await client.session_update(
-                            session_id,
-                            update_tool_call(
-                                tool_call_id=event.call_id or event.tool,
-                                status="completed" if event.ok else "failed",
-                                raw_output=raw_output,
-                            ),
-                        )
+                    raw_output = None
+                    if event.detail:
+                        raw_output = {"detail": event.detail, "preview": event.preview}
+                    elif event.preview:
+                        raw_output = {"preview": event.preview}
+                    await self._emit(
+                        state,
+                        update_tool_call(
+                            tool_call_id=event.call_id or event.tool,
+                            status="completed" if event.ok else "failed",
+                            raw_output=raw_output,
+                        ),
+                    )
                 elif isinstance(event, OutputTextDelta):
-                    if client is not None:
-                        await client.session_update(
-                            session_id,
-                            update_agent_message_text(event.delta),
-                        )
-                    output_text += event.delta
+                    await self._emit(
+                        state, self._chunk(update_agent_message_text(event.delta), state)
+                    )
+                    ctx.output_text += event.delta
+                    ctx.saw_output = True
                 elif isinstance(event, InterruptWaiting):
-                    stop_reason = "end_turn"
-                    if client is not None:
-                        await client.session_update(
-                            session_id,
-                            update_agent_thought_text(event.message or "Waiting for input"),
-                        )
-                        # Surface the ask_user questions as message chunks, not
-                        # just a thought: hosts accumulate message chunks as the
-                        # turn's reply, so a clarification turn would otherwise
-                        # end with no content at all (thoughts are intermediate
-                        # narration). Which chunk(s) travel is governed by
-                        # FLOWJET_CLARIFICATION_FORMAT:
-                        #   markdown — the Markdown text chunk (historical wire)
-                        #   json     — one embedded JSON resource block carrying
-                        #              the structured questions for frontends
-                        #   both     — Markdown chunk + resource block (frontends
-                        #              dedupe via the envelope interrupt_ids)
-                        if event.questions:
-                            fmt = self._clarification_format
-                            if fmt in ("markdown", "both"):
-                                block = render_clarification_markdown(event.questions)
-                                await client.session_update(
-                                    session_id,
-                                    update_agent_message_text(block),
-                                )
-                                output_text += block
-                            if fmt in ("json", "both"):
-                                await client.session_update(
-                                    session_id,
-                                    _clarification_message_chunk(
-                                        event.questions, event.interrupt_ids
-                                    ),
-                                )
+                    if event.questions:
+                        await self._project_clarification(state, event, ctx)
+                    elif event.interrupt_ids or event.action_requests:
+                        pending = event
+                        break
                 elif isinstance(event, RunCompleted):
-                    output_text = event.output_text or output_text
-                    usage_info = event.usage
-                    stop_reason = "end_turn"
+                    final = event.output_text or ""
+                    if final and not ctx.saw_output:
+                        await self._emit(
+                            state, self._chunk(update_agent_message_text(final), state)
+                        )
+                        ctx.saw_output = True
+                    ctx.output_text = final or ctx.output_text
+                    ctx.usage = event.usage
+                    ctx.stop_reason = "end_turn"
                 elif isinstance(event, RunFailed):
-                    stop_reason = "end_turn"
-                    # Surface the original exception type (not just the
-                    # re-wrapped message) and keep the stack server-side.
+                    if event.code == "cancelled":
+                        ctx.stop_reason = "cancelled"
+                    else:
+                        ctx.stop_reason = "end_turn"
                     label = (
                         f"{event.exc_type}: {event.message}" if event.exc_type else event.message
                     )
                     if event.traceback:
-                        logger.error("run failed (session=%s):\n%s", session_id, event.traceback)
-                    if client is not None:
-                        await client.session_update(
-                            session_id,
-                            update_agent_message_text(f"Error: {label}"),
+                        logger.error(
+                            "run failed (session=%s):\n%s", state.session_id, event.traceback
                         )
+                    await self._emit(
+                        state, self._chunk(update_agent_message_text(f"Error: {label}"), state)
+                    )
+            if pending is None:
+                break
+            decision, denied = await self._resolve_approval(state, pending)
+            ctx.denied = denied
+            current = replace(current, run_id=new_acp_id(), resume_value=decision)
+            state.run_id = current.run_id
+        if ctx.denied and not ctx.saw_output:
+            ctx.stop_reason = "refusal"
 
-        task = asyncio.ensure_future(_drive())
-        self._active_tasks[session_id] = task
-        try:
-            await task
-        except asyncio.CancelledError:
-            stop_reason = "cancelled"
-        finally:
-            self._active_tasks.pop(session_id, None)
+    async def _project_progress(
+        self, state: SessionState, event: Progress, ctx: _TurnContext
+    ) -> None:
+        plan_entries = _raw_to_plan_entries(event.raw)
+        if plan_entries is not None:
+            await self._emit(state, update_plan(plan_entries))
+        raw = event.raw if isinstance(event.raw, dict) else None
+        tool_refresh = raw is not None and raw.get("type") == "soothe.tool.started"
+        if tool_refresh and raw is not None:
+            args = raw.get("args") if isinstance(raw.get("args"), dict) else None
+            call_id = str(raw.get("tool_call_id") or "").strip()
+            tool_name = str(raw.get("tool") or "").strip()
+            if call_id or tool_name:
+                await self._emit(
+                    state,
+                    update_tool_call(
+                        tool_call_id=call_id or tool_name,
+                        status="in_progress",
+                        locations=_tool_locations(args),
+                        raw_input=_tool_raw_input(args),
+                    ),
+                )
+        thought_key = (
+            str((raw or {}).get("tool_call_id") or (raw or {}).get("tool") or "")
+            if tool_refresh
+            else None
+        )
+        refreshes = ctx.tool_refresh_thoughts or set()
+        if thought_key is not None and thought_key in refreshes:
+            return
+        if thought_key is not None:
+            refreshes.add(thought_key)
+            ctx.tool_refresh_thoughts = refreshes
+        thought = self._chunk(update_agent_thought(text_block(event.message)), state)
+        if event.raw:
+            thought.field_meta = event.raw
+        await self._emit(state, thought)
 
-        usage = None
-        if usage_info is not None:
-            usage = Usage(
-                total_tokens=usage_info.total_tokens,
-                input_tokens=usage_info.input_tokens,
-                output_tokens=usage_info.output_tokens,
+    async def _project_clarification(
+        self, state: SessionState, event: InterruptWaiting, ctx: _TurnContext
+    ) -> None:
+        ctx.stop_reason = "end_turn"
+        await self._emit(
+            state,
+            self._chunk(update_agent_thought_text(event.message or "Waiting for input"), state),
+        )
+        fmt = str(state.config_values.get(_CONFIG_ID, self._clarification_format))
+        if fmt in ("markdown", "both"):
+            block = render_clarification_markdown(event.questions)
+            await self._emit(state, self._chunk(update_agent_message_text(block), state))
+            ctx.output_text += block
+            ctx.saw_output = True
+        if fmt in ("json", "both"):
+            await self._emit(
+                state,
+                self._chunk(
+                    _clarification_message_chunk(event.questions, event.interrupt_ids), state
+                ),
             )
+        await self._maybe_elicitation(state, event)
 
-        return PromptResponse(stop_reason=stop_reason, usage=usage)
+    async def _maybe_elicitation(self, state: SessionState, event: InterruptWaiting) -> None:
+        if self._cap("elicitation") is None or self._client is None:
+            return
+        from acp.schema import ElicitationFormSessionMode, ElicitationSchema
+
+        try:
+            coro = self._client.create_elicitation(
+                event.message or "Please answer the following questions",
+                ElicitationFormSessionMode(
+                    session_id=state.session_id,
+                    requested_schema=ElicitationSchema(type="object"),
+                ),
+            )
+            if self._approval_timeout > 0:
+                await asyncio.wait_for(coro, self._approval_timeout)
+            else:
+                await coro
+        except Exception:  # noqa: BLE001
+            logger.debug("elicitation unavailable; using baseline clarification", exc_info=True)
+
+    # -- approval escalation -------------------------------------------------
+
+    async def _resolve_approval(
+        self, state: SessionState, event: InterruptWaiting
+    ) -> tuple[dict[str, Any], bool]:
+        from acp.schema import PermissionOption, ToolCallUpdate
+
+        detail = event.action_requests[0] if event.action_requests else {}
+        tool_name = str(
+            detail.get("tool") or detail.get("name") or detail.get("action_name") or "tool"
+        )
+        args = detail.get("args") if isinstance(detail.get("args"), dict) else None
+        call_id = str(detail.get("tool_call_id") or detail.get("id") or short_hex())
+        await self._emit(
+            state,
+            start_tool_call(
+                tool_call_id=call_id,
+                title=tool_name,
+                kind=_infer_tool_kind(tool_name),  # type: ignore[arg-type]
+                status="pending",
+                locations=_tool_locations(args),
+                raw_input=_tool_raw_input(args),
+            ),
+        )
+        options = [
+            PermissionOption(option_id="approve", name="Allow once", kind="allow_once"),
+            PermissionOption(
+                option_id="approve_for_session", name="Allow for session", kind="allow_always"
+            ),
+            PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
+            PermissionOption(option_id="reject_always", name="Reject always", kind="reject_always"),
+        ]
+        approved = False
+        if self._client is not None:
+            try:
+                coro = self._client.request_permission(
+                    state.session_id,
+                    tool_call=ToolCallUpdate(
+                        tool_call_id=call_id,
+                        title=tool_name,
+                        status="pending",
+                        raw_input=_tool_raw_input(args),
+                    ),
+                    options=options,
+                )
+                if self._approval_timeout > 0:
+                    response = await asyncio.wait_for(coro, self._approval_timeout)
+                else:
+                    response = await coro
+                outcome = getattr(response, "outcome", None)
+                selected = getattr(outcome, "option_id", None)
+                approved = getattr(outcome, "outcome", None) == "selected" and selected in (
+                    "approve",
+                    "approve_for_session",
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("permission request failed; denying by default", exc_info=True)
+        await self._emit(
+            state,
+            update_tool_call(tool_call_id=call_id, status="completed" if approved else "failed"),
+        )
+        expected = max(1, len(event.action_requests))
+        decisions = [{"type": "approve" if approved else "reject"} for _ in range(expected)]
+        ids = tuple(str(i) for i in event.interrupt_ids)
+        if len(ids) > 1:
+            resume: dict[str, Any] = {
+                interrupt_id: {"decisions": [{"type": "approve" if approved else "reject"}]}
+                for interrupt_id in ids
+            }
+        else:
+            resume = {"decisions": decisions}
+        return resume, not approved
+
+    # -- session lifecycle ---------------------------------------------------
 
     async def fork_session(
         self,
@@ -635,10 +989,25 @@ class FlowJetAcpAgent:
     ) -> Any:
         from acp.schema import ForkSessionResponse
 
+        self._mcp_guard(mcp_servers)
+        store = await self._require_store()
+        source = self._registry.get(session_id) or await self._load_record(session_id)
+        if source is None:
+            raise RequestError.resource_not_found(uri=session_id)
         new_id = new_acp_id()
-        self._sessions.add(new_id)
-        self._remember_cwd(new_id, cwd)
-        return ForkSessionResponse(session_id=new_id)
+        await store.copy_session(session_id, new_id)
+        state = self._registry.create(
+            new_id,
+            cwd=_clean_cwd(cwd),
+            additional_directories=tuple(additional_directories or ()),
+            config_values={_CONFIG_ID: self._clarification_format},
+        )
+        state.cwd = _clean_cwd(cwd)
+        await self._persist(state)
+        await self._establish(state)
+        return ForkSessionResponse(
+            session_id=new_id, modes=self._modes(state), config_options=self._config_options(state)
+        )
 
     async def resume_session(
         self,
@@ -650,31 +1019,63 @@ class FlowJetAcpAgent:
     ) -> Any:
         from acp.schema import ResumeSessionResponse
 
-        self._sessions.add(session_id)
-        self._remember_cwd(session_id, cwd)
-        return ResumeSessionResponse()
+        self._mcp_guard(mcp_servers)
+        await self._require_store()
+        record = await self._load_record(session_id)
+        state = self._registry.get(session_id)
+        if state is None:
+            if record is None:
+                raise RequestError.resource_not_found(uri=session_id)
+            state = self._registry.create(
+                session_id,
+                cwd=record.cwd or cwd,
+                additional_directories=record.additional_directories,
+                mode=record.mode or "agent",
+                config_values=dict(record.config_values),
+                title=record.title,
+            )
+        state.cwd = _clean_cwd(cwd)
+        await self._persist(state)
+        await self._establish(state)
+        return ResumeSessionResponse(
+            modes=self._modes(state), config_options=self._config_options(state)
+        )
 
     async def close_session(self, session_id: str, **kwargs: Any) -> Any:
         from acp.schema import CloseSessionResponse
 
-        task = self._active_tasks.pop(session_id, None)
+        state = self._registry.require(session_id)
+        run_id = state.run_id
+        task = state.task
         if task is not None and not task.done():
             task.cancel()
-        self._sessions.discard(session_id)
-        self._session_cwd.pop(session_id, None)
+        if run_id:
+            try:
+                await self._backend.delete_run(run_id)
+            except Exception:  # noqa: BLE001
+                logger.debug("close: backend delete_run failed", exc_info=True)
+        await self._registry.release(session_id)
         return CloseSessionResponse()
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
-        task = self._active_tasks.pop(session_id, None)
+        state = self._registry.get(session_id)
+        if state is None:
+            return
+        task = state.task
         if task is not None and not task.done():
             task.cancel()
-        try:
-            await self._backend.delete_run(session_id)
-        except Exception:  # noqa: BLE001
-            pass
+        run_id = state.run_id
+        state.run_id = None
+        if run_id:
+            try:
+                await self._backend.delete_run(run_id)
+            except Exception:  # noqa: BLE001
+                logger.debug("cancel: backend delete_run failed", exc_info=True)
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        return {}
+        if method.startswith(_EXTENSION_NAMESPACE):
+            return {"version": flowjet_version}
+        raise RequestError.method_not_found(f"_{method}")
 
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
         pass
@@ -682,7 +1083,12 @@ class FlowJetAcpAgent:
 
 def build_acp_agent_factory(
     backend: RuntimeBackend,
+    *,
     clarification_format: ClarificationFormat = "markdown",
+    store: SessionStore | None = None,
+    use_unstable_protocol: bool = True,
+    approval_timeout: float = 300.0,
+    session_page_size: int = 50,
 ):
     """Return an ``AgentFactory``: ``Client → FlowJetAcpAgent``."""
 
@@ -690,7 +1096,12 @@ def build_acp_agent_factory(
         return FlowJetAcpAgent(
             backend=backend,
             client=client,
+            registry=SessionRegistry(),
             clarification_format=clarification_format,
+            store=store,
+            use_unstable_protocol=use_unstable_protocol,
+            approval_timeout=approval_timeout,
+            session_page_size=session_page_size,
         )
 
     return factory

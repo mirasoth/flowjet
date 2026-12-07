@@ -103,8 +103,8 @@ async def _run_prompt(
         client=client,
         clarification_format=clarification_format,  # type: ignore[arg-type]
     )
-    await agent.new_session(cwd="/tmp")
-    session_id = next(iter(agent._sessions))
+    created = await agent.new_session(cwd="/tmp")
+    session_id = created.sessionId
     await agent.prompt(session_id, [_TextBlock("hello")])
     return client
 
