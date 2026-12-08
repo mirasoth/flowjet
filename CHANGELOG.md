@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.1] — 2026-12-08
+
+### Changed
+
+- Raise the `soothe` floor to `>=1.4.13` (soothe-nano 2.1.14). Picks up durable ledger compaction, detailed per-step reports, scaled tool budgets, loop-affine workspace backends, and streamed-text fixes.
+
+### Fixed
+
+- PostgreSQL checkpointer pools are now loop-affine: each worker and the server-loop session handle open their own bounded pool, so multi-loop hosts no longer deadlock or time out.
+- The thread-pool supervisor detects stalled or unacknowledged-cancel runs, recycles blocked workers with a bounded join, and reports liveness metrics.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.5.0...v2.5.1
+
 ## [2.5.0] — 2026-12-07
 
 ### Changed
