@@ -15,7 +15,7 @@
 | CLI | `fj` | You want answers in your terminal |
 | Service | `flowjet-server` | An app, editor, or SDK drives the agent |
 
-Built on [soothe-nano](https://github.com/mirasoth/soothe-nano): tools, skills, MCP and subagents, with conversations saved locally so you can pick up where you left off.
+Built on [soothe](https://github.com/mirasoth/soothe): tools, skills, MCP and subagents, with conversations saved locally so you can pick up where you left off.
 
 ## Architecture
 
