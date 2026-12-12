@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.2] — 2026-12-12
+
+### Changed
+
+- Raise the `soothe` floor to `>=1.4.14` (soothe-nano 2.1.15). Picks up the Context Engine `/context` view, `/tasks` background-task panel, cron and follow-on handoff durability fixes, batched `run_background` cancellation, and TUI error-surface cleanup; nano 2.1.15 brings `browser-use>=1.0.12` with the `ultrafast` browser subagent mode.
+- Correct the README to credit [soothe](https://github.com/mirasoth/soothe) rather than soothe-nano as the runtime flowjet is built on.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.5.1...v2.5.2
+
 ## [2.5.1] — 2026-12-08
 
 ### Changed
