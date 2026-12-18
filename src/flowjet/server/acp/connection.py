@@ -11,15 +11,39 @@ and let the SDK own JSON-RPC routing and the connection loop.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from acp._jsonrpc import decode_message, error_response
 from acp.agent.connection import AgentSideConnection
 from acp.exceptions import RequestError
 from acp.http.protocol import CONNECTION_ID_HEADER
 from starlette.websockets import WebSocketDisconnect, WebSocketState
+
+try:
+    # ACP SDK 1.x ships these helpers, but the private module does not exist in
+    # 0.12.x.  Fall back to equivalent implementations built on public APIs so
+    # FlowJet works with either version.
+    from acp._jsonrpc import decode_message, error_response
+except ModuleNotFoundError as exc:
+    if exc.name != "acp._jsonrpc":
+        raise
+
+    def decode_message(payload: str | bytes) -> dict[str, Any] | None:
+        """Decode one text frame; return None for unsupported non-empty batches."""
+        try:
+            message = json.loads(payload)
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise RequestError.parse_error() from error
+        if isinstance(message, dict) and message:
+            return message
+        if isinstance(message, list) and message:
+            return None
+        raise RequestError.invalid_request()
+
+    def error_response(error: RequestError) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": None, "error": error.to_error_obj()}
 
 if TYPE_CHECKING:
     from starlette.websockets import WebSocket
