@@ -53,7 +53,10 @@ def test_explicit_system_prompt_is_preserved() -> None:
     forced = apply_fj_defaults(cfg)
 
     prompt = forced.resolve_system_prompt()
-    assert "CUSTOM BODY FlowJet" in prompt
+    # nano 2.2 no longer interpolates ``{assistant_name}`` in a custom body;
+    # the FlowJet identity block is still prepended by PromptIdentity.
+    assert "CUSTOM BODY {assistant_name}" in prompt
+    assert "<ASSISTANT_IDENTITY>" in prompt
     assert _NANO_WORDING not in prompt
 
 

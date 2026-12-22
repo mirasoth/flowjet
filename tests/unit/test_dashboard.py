@@ -798,3 +798,86 @@ def test_failed_tool_is_still_a_completed_activity_row() -> None:
     out = _render(state)
     assert "✗ run_command false" in out
     assert "3ms" in out
+
+
+# ---------------------------------------------------------------------------
+# Enter-key echo suppression / terminal resize sync
+# ---------------------------------------------------------------------------
+
+
+def test_start_suppresses_tty_echo_and_finalize_restores_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stray Enter must not echo into the live region and stack LIVE frames."""
+    import os
+    import sys
+    import termios
+    import types
+
+    original = [1, 2, 3, termios.ECHO | termios.ECHONL, 5, 6, b""]
+    calls: list[Any] = []
+
+    monkeypatch.setattr(termios, "tcgetattr", lambda _fd: list(original))
+    monkeypatch.setattr(termios, "tcsetattr", lambda _fd, _when, attrs: calls.append(attrs))
+    monkeypatch.setattr(os, "isatty", lambda _fd: True)
+    monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(fileno=lambda: 0))
+
+    dash = ProgressDashboard(TTYBuffer(), enabled=True, live_factory=lambda **k: FakeLive(**k))
+    asyncio.run(dash.start())
+
+    # ECHO (and ECHONL, which echoes newlines with ECHO off) cleared; the
+    # remaining fields are passed through untouched.
+    assert len(calls) == 1
+    assert calls[0][3] & termios.ECHO == 0
+    assert calls[0][3] & termios.ECHONL == 0
+    assert calls[0][:3] == original[:3]
+
+    dash.finalize("DONE")
+    assert calls[-1] == original  # the captured attributes, byte for byte
+    dash.finalize("FAILED")
+    assert len(calls) == 2  # idempotent: restore runs exactly once
+
+
+def test_echo_suppression_skips_non_tty_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`fi ... </dev/null` must leave the terminal modes alone."""
+    import sys
+    import termios
+    import types
+
+    calls: list[Any] = []
+    monkeypatch.setattr(termios, "tcgetattr", lambda _fd: [1, 2, 3, 0, 5, 6, b""])
+    monkeypatch.setattr(termios, "tcsetattr", lambda _fd, _when, attrs: calls.append(attrs))
+    monkeypatch.setattr("os.isatty", lambda _fd: False)
+    monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(fileno=lambda: 0))
+
+    dash = ProgressDashboard(TTYBuffer(), enabled=True, live_factory=lambda **k: FakeLive(**k))
+    asyncio.run(dash.start())
+    dash.finalize("DONE")
+    assert calls == []
+
+
+def test_render_frame_tracks_terminal_resize(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A narrowed terminal shrinks the panel instead of wrapping every line."""
+    created: list[FakeLive] = []
+    sizes: dict[str, tuple[int, int, bool]] = {"now": (72, 24, False)}
+    monkeypatch.setattr("flowjet.cli.dashboard.terminal_metrics", lambda _stream: sizes["now"])
+
+    def factory(**kwargs: Any) -> FakeLive:
+        live = FakeLive(**kwargs)
+        created.append(live)
+        return live
+
+    dash = ProgressDashboard(TTYBuffer(), enabled=True, live_factory=factory)
+    asyncio.run(dash.start())
+    assert dash._width == 72 and dash._height == 24
+
+    sizes["now"] = (40, 12, False)
+    created[0].refresh()
+    assert dash._width == 40 and dash._height == 12
+    assert created[0].console.width == 40
+    assert created[0].console.height == 12
+
+    # Same size again: nothing changes, no crash.
+    created[0].refresh()
+    assert created[0].console.width == 40
+    dash.finalize("DONE")

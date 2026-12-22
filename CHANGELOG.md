@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.3] — 2026-12-22
+
+### Changed
+
+- Raise the `soothe` floor to `>=1.5.1` (soothe-nano 2.2.1).
+
+### Fixed
+
+- The `fi` progress panel no longer tears when the user presses Enter (or resizes the terminal) mid-run. Keystrokes were echoed by the tty straight into the `Live` region, so each stray Enter shifted the frame and left a stale `LIVE` title bar stacked above the redrawn panel; a narrowed terminal made every panel line wrap and produced the same stacked frames. The dashboard now turns terminal echo off on POSIX while the panel is live (restored on completion, pause and every exit path, with an `atexit` last resort) and re-measures the terminal size on every frame, shrinking the panel instead of wrapping.
+- Keep the ACP JSON-RPC helpers importable with either ACP SDK generation: fall back to public-API implementations when the private `acp._jsonrpc` module is absent (SDK 0.12.x).
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.5.2...v2.5.3
+
 ## [2.5.2] — 2026-12-12
 
 ### Changed

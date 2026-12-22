@@ -45,6 +45,7 @@ except ModuleNotFoundError as exc:
     def error_response(error: RequestError) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": None, "error": error.to_error_obj()}
 
+
 if TYPE_CHECKING:
     from starlette.websockets import WebSocket
 

@@ -22,6 +22,7 @@ meta row, answer row or product-name chrome takes up space.
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import sys
@@ -385,6 +386,9 @@ class ProgressDashboard:
         self._suspended = False
         self._frame = 0
         self._log_streams: list[tuple[logging.StreamHandler, TextIO]] = []
+        # Terminal attributes captured while ECHO is suppressed (None = the
+        # tty is untouched). ``str``-typed loosely; termios attrs are opaque.
+        self._echo_saved: Any = None
         self._state = DashboardState(started_at=time.monotonic(), updated_at=time.time())
         # Raw text of the reasoning stretch currently shown as one tail row.
         self._last_reasoning = ""
@@ -430,6 +434,80 @@ class ProgressDashboard:
         self._live = live
         self._started = True
         self._redirect_logging()
+        self._suppress_echo()
+
+    def _suppress_echo(self) -> None:
+        """Stop the tty echoing keystrokes into the live panel.
+
+        Nothing reads stdin while a run streams, yet the tty driver still
+        echoes every keystroke at the cursor — inside the ``Live`` region. A
+        stray Enter shifts the frame one line down; the next refresh then
+        reprints at the remembered offset, so stale ``LIVE`` title bars pile
+        up with half-overwritten rows below. Turning ECHO off on the
+        controlling terminal is the standard TUI fix (ECHONL too — it echoes
+        newlines even with ECHO off). POSIX only; any failure keeps the tty
+        as it was, and :meth:`finalize` always restores.
+        """
+        if self._echo_saved is not None:
+            return
+        try:
+            import termios
+
+            fd = sys.stdin.fileno()
+            if not os.isatty(fd):
+                return
+            attrs = termios.tcgetattr(fd)
+            patched = list(attrs)
+            echo_mask = 0
+            for flag in ("ECHO", "ECHOE", "ECHOK", "ECHONL", "ECHOCTL"):
+                echo_mask |= getattr(termios, flag, 0)
+            patched[3] &= ~echo_mask
+            termios.tcsetattr(fd, termios.TCSANOW, patched)
+        except Exception:  # noqa: BLE001 - cosmetic path, never break a run
+            return
+        self._echo_saved = attrs
+        # A crash between start and finalize must not leave the user's
+        # terminal echo-less; finalize unregisters this on the happy path.
+        atexit.register(self._restore_echo)
+
+    def _restore_echo(self) -> None:
+        """Restore the terminal attributes captured before ECHO was off."""
+        if self._echo_saved is None:
+            return
+        attrs, self._echo_saved = self._echo_saved, None
+        atexit.unregister(self._restore_echo)
+        try:
+            import termios
+
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSANOW, attrs)
+        except Exception:  # noqa: BLE001 - cosmetic path
+            pass
+
+    def _sync_size(self) -> None:
+        """Re-measure the terminal so a resize never breaks the live frame.
+
+        ``__init__`` captured one snapshot and rich renders through a console
+        pinned to that width: narrowing the terminal mid-run made every panel
+        line wrap, the frame grew taller than the screen and ``Live``
+        (vertical overflow "visible") could only print fresh frames below
+        the old ones — the stacked title bars again. Re-checking per frame
+        keeps panel and terminal the same width; failures keep the last size.
+        """
+        try:
+            width, height, _color = terminal_metrics(self._stream)
+        except Exception:  # noqa: BLE001 - cosmetic path, never break a run
+            return
+        if (width, height) == (self._width, self._height):
+            return
+        self._width, self._height = width, height
+        live = self._live
+        if live is None:
+            return
+        try:
+            live.console.width = width
+            live.console.height = height
+        except Exception:  # noqa: BLE001 - cosmetic path
+            pass
 
     def _redirect_logging(self) -> None:
         """Route console logging handlers through ``write_through``.
@@ -461,6 +539,7 @@ class ProgressDashboard:
 
     def _render_frame(self) -> Any:  # noqa: ANN401 - rich Renderable
         self._frame += 1
+        self._sync_size()
         frame = _SPINNER_FRAMES[self._frame % len(_SPINNER_FRAMES)]
         return build_dashboard(
             self._state,
@@ -679,6 +758,10 @@ class ProgressDashboard:
         if self._finalized:
             return
         self._finalized = True
+        # Restore the terminal first so typing at the questions printed after
+        # a PAUSED snapshot (or at the shell prompt once the process exits)
+        # echoes normally.
+        self._restore_echo()
         self._state.status = status
         if duration_s is not None:
             self._state.elapsed_override = duration_s
