@@ -284,7 +284,6 @@ def build_dashboard(
         # The heading counts ALL completed tool calls in the run, not just the
         # rows still held by the rolling log / visible in the terminal tail.
         total = max(state.activity_total, len(history))
-        blocks.append(Text(""))
         blocks.append(Text(f"Activity ({total})", style=style("bold dim")))
         for item in tail:
             mark = "✓" if item.ok else "✗"

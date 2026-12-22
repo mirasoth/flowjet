@@ -299,7 +299,7 @@ def test_build_dashboard_renders_multi_line_summary() -> None:
     )
     out = _render(state)
     lines = out.splitlines()
-    assert len(lines) >= 7  # a real multi-line region, not one status line
+    assert len(lines) >= 6  # a real multi-line region, not one status line
     assert "FlowJet Agent" not in out
     assert "Stage" not in out and "Reading · cli.py" in out
     assert "Step" in out and "2 / 5" in out
@@ -318,6 +318,21 @@ def test_build_dashboard_renders_multi_line_summary() -> None:
     assert "● LIVE" in title[0]
     assert "Step" in title[0] and "Tokens" in title[0] and "Updated" in title[0]
     assert "Activity (2)" in out and "Thinking" in out and "42ms" in out
+
+
+def test_build_dashboard_activity_heading_follows_action_line_directly() -> None:
+    """No blank row between the action line and the Activity heading."""
+    state = DashboardState(
+        phase="Boundary",
+        status="LIVE",
+        started_at=100.0,
+        updated_at=time.time(),
+        activity=[Activity("run_command ls", ok=True)],
+    )
+    lines = _render(state).splitlines()
+    assert lines[1].lstrip("│ ").startswith("Boundary")
+    assert lines[2].lstrip("│ ").startswith("Activity (1)")
+    assert lines[3].lstrip("│ ").startswith("✓ run_command ls")
 
 
 @pytest.mark.parametrize(
