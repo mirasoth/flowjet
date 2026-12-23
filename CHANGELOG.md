@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.4] — 2026-12-23
+
+### Changed
+
+- Raise the `soothe` floor to `>=1.5.2` (soothe-nano 2.2.2).
+
+### Fixed
+
+- Remove the blank row before the `Activity` heading in the `fi` progress panel.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.5.3...v2.5.4
+
 ## [2.5.3] — 2026-12-22
 
 ### Changed
