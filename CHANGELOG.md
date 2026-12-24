@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.5] — 2026-12-24
+
+### Changed
+
+- Raise the `soothe` floor to `>=1.5.3` (soothe-nano 2.2.3). Picks up accurate goal duration reporting, lifetime counter preservation on idle continuation, single-run checkpoint-saver DDL, and the `backup` kwarg contract for host write/edit tools.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.5.4...v2.5.5
+
 ## [2.5.4] — 2026-12-23
 
 ### Changed
