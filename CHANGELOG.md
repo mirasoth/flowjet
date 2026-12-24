@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.6] — 2026-12-24
+
+### Changed
+
+- Raise the `soothe` floor to `>=1.5.4` (soothe-nano 2.2.4). Picks up the TUI completion-index clamp fix, the daemon EventBus no-subscriber drop demoted to DEBUG, and the `security.virtual_workspace` config knob with `SOOTHE_SECURITY__VIRTUAL_WORKSPACE` env override (legacy `allow_paths_outside_workspace` still accepted in compatible mode).
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.5.5...v2.5.6
+
 ## [2.5.5] — 2026-12-24
 
 ### Changed
