@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Raise the `soothe` floor to `>=1.5.4` (soothe-nano 2.2.4). Picks up the TUI completion-index clamp fix, the daemon EventBus no-subscriber drop demoted to DEBUG, and the `security.virtual_workspace` config knob with `SOOTHE_SECURITY__VIRTUAL_WORKSPACE` env override (legacy `allow_paths_outside_workspace` still accepted in compatible mode).
 
+### Fixed
+
+- Surface profiles now write the canonical `security.virtual_workspace` field. On nano 2.2.4 the legacy `allow_paths_outside_workspace` is a derived property, so the previous `model_copy(update={"allow_paths_outside_workspace": ...})` was silently dropped — the CLI surface kept virtual-workspace mode on (tools confined to a materialized view instead of the user's files) and the server surface only worked by coincidence of the default. `SurfaceProfile` carries `virtual_workspace` (CLI `False`, server `True`) matching the nano field.
+
 [Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.5.5...v2.5.6
 
 ## [2.5.5] — 2026-12-24

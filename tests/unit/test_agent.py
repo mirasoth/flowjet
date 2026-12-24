@@ -50,10 +50,9 @@ def test_apply_fj_defaults_disables_virtual_mode() -> None:
     cfg = SootheConfig()
     assert cfg.security.allow_paths_outside_workspace is False
     forced = apply_fj_defaults(cfg)
+    assert forced.security.virtual_workspace is False
+    # Legacy inverse still readable in compatible mode.
     assert forced.security.allow_paths_outside_workspace is True
-    # Nano derives: virtual_mode = not allow_paths_outside_workspace
-    virtual_mode = not forced.security.allow_paths_outside_workspace
-    assert virtual_mode is False
 
 
 def test_ensure_workspace_sets_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

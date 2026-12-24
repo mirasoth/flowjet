@@ -51,7 +51,10 @@ class SurfaceProfile:
     """Invariants applied to a ``SootheConfig`` before an agent is built."""
 
     surface: Surface
-    allow_paths_outside_workspace: bool
+    # Canonical nano (>=2.2.4) security knob; the legacy inverse
+    # ``allow_paths_outside_workspace`` is a non-field property there and is
+    # silently dropped by ``model_copy(update=...)``.
+    virtual_workspace: bool
     allowed_modes: frozenset[InteractionMode]
     force_sqlite: bool = False
     seed_core_skills: bool = False
@@ -60,7 +63,7 @@ class SurfaceProfile:
 
 CLI_PROFILE = SurfaceProfile(
     surface=Surface.CLI,
-    allow_paths_outside_workspace=True,
+    virtual_workspace=False,
     allowed_modes=frozenset({InteractionMode.AGENT, InteractionMode.ASK, InteractionMode.BYPASS}),
     force_sqlite=True,
     seed_core_skills=True,
@@ -69,7 +72,7 @@ CLI_PROFILE = SurfaceProfile(
 
 SERVER_PROFILE = SurfaceProfile(
     surface=Surface.SERVER,
-    allow_paths_outside_workspace=False,
+    virtual_workspace=True,
     allowed_modes=frozenset({InteractionMode.AGENT, InteractionMode.ASK}),
     force_sqlite=False,
     seed_core_skills=False,
@@ -145,7 +148,7 @@ def apply_profile(
         updates["agent"] = config.agent.model_copy(update=agent_updates)
 
     updates["security"] = config.security.model_copy(
-        update={"allow_paths_outside_workspace": profile.allow_paths_outside_workspace}
+        update={"virtual_workspace": profile.virtual_workspace}
     )
 
     if profile.seed_core_skills and config.progressive_skills.core_skills is None:

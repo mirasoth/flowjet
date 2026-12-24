@@ -332,6 +332,8 @@ def test_flowjet_forces_workspace_boundary(monkeypatch, tmp_path):
     monkeypatch.setattr(soothe_nano, "create_dual_mode_nano_agent", create_agent)
 
     assert create_nano_agent_instance(config_path) is sentinel
+    assert captured[0].security.virtual_workspace is True
+    # Legacy inverse still readable in compatible mode.
     assert captured[0].security.allow_paths_outside_workspace is False
 
 

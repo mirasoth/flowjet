@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     # session into its own hashed workspace under FLOWJET_HOME instead.
     #
     # This is not a sandbox escape: tools stay confined to whichever workspace
-    # is selected (SERVER_PROFILE.allow_paths_outside_workspace is False), so
+    # is selected (SERVER_PROFILE.virtual_workspace is True), so
     # the workspace boundary moves with the caller's choice rather than
     # disappearing.
     allow_external_workspace: bool = True
