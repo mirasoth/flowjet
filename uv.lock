@@ -1071,7 +1071,7 @@ wheels = [
 
 [[package]]
 name = "flowjet"
-version = "2.5.5"
+version = "2.5.7"
 source = { editable = "." }
 dependencies = [
     { name = "rich" },
@@ -1120,7 +1120,7 @@ requires-dist = [
     { name = "rich", specifier = ">=13.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12.0" },
     { name = "s3fs", marker = "extra == 'server'", specifier = ">=2024.6" },
-    { name = "soothe", specifier = ">=1.5.4,<2.0.0" },
+    { name = "soothe", specifier = ">=1.5.5,<2.0.0" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.32.0" },
 ]
@@ -4224,7 +4224,7 @@ wheels = [
 
 [[package]]
 name = "soothe"
-version = "1.5.4"
+version = "1.5.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiosqlite" },
@@ -4246,9 +4246,9 @@ dependencies = [
     { name = "soothe-nano" },
     { name = "watchdog" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ac/d4/d84fd45080c1aef7b09d7924a44c1afc51ec269c9554abf774f9673ba95f/soothe-1.5.4.tar.gz", hash = "sha256:304c3e71d9adda6975bbd12cbc39ce9f2834c94a6085a217a9b25a620064b923", size = 794641, upload-time = "2026-12-24T03:40:59.117Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/81/666c2f55643398d101127090c580fa08710218b10f8ac3f60fb9c06c5d1e/soothe-1.5.5.tar.gz", hash = "sha256:8b80b180279ab35282f4f5a188d288d98b055a688b8dd650e276174433edba4a", size = 796800, upload-time = "2026-12-24T13:26:34.011Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e5/36/1589b3a002c904070d34c4cd82ab3a95b314f36a321b3b468fd8034f58c1/soothe-1.5.4-py3-none-any.whl", hash = "sha256:c53cfdc53ddd99ebb795c24206cbe538aa69c03ad24b914977b1eb6405737e8a", size = 992228, upload-time = "2026-12-24T03:40:57.385Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/fd/60dac249ec44774b0c828189007fa889442ac40ccc449b7ff173839721f0/soothe-1.5.5-py3-none-any.whl", hash = "sha256:f72b50e027a3b030a987f74cfd040b86e2bf45095945278be8dd1bbad79278f7", size = 995709, upload-time = "2026-12-24T13:26:32.432Z" },
 ]
 
 [[package]]

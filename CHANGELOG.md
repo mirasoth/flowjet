@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.7] — 2026-12-25
+
+### Changed
+
+- Raise the `soothe` floor to `>=1.5.5`. Picks up the orphan tool-message wire fix (clarification answers and inline tool approvals no longer break resumed calls on strict OpenAI-compatible providers), same-step `write_todos` completion after a clarification answer, and the `--sprite`/`SOOTHE_CLI_SHOW_SPRITE` TUI toggle.
+
+[Compare with previous version]: https://github.com/mirasoth/flowjet/compare/v2.5.6...v2.5.7
+
 ## [2.5.6] — 2026-12-24
 
 ### Changed
