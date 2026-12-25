@@ -47,7 +47,7 @@ Something off? Run `fj doctor` (add `--deep` or `--live-llm` for a full check).
 
 ---
 
-## Server
+## Server (Optional)
 
 Server mode is used to integrate with AI-native apps.
 
