@@ -8,8 +8,6 @@
 
 ![fj running in the terminal](https://raw.githubusercontent.com/caesar0301/flowjet/main/docs/assets/fj-demo.gif)
 
-> _`fj` answering a real question about this repo — live dashboard, tool calls, and the final answer, all in the terminal._
-
 | Surface | Command | Use it when |
 |---------|---------|-------------|
 | CLI | `fj` | You want answers in your terminal |
@@ -31,25 +29,18 @@ Requires Python 3.11+.
 
 ```bash
 pip install flowjet
-fj setup                     # guided: writes ~/.flowjet/config/nano.yml
+```
+
+Configure OpenAI-compatible service with env:
+```bash
+export OPENAI_BASE_URL=your-openai-compatible-base-url
+export OPENAI_API_KEY=your-openai-compatible-api-key
+export SOOTHE_MODEL=openai:your-model-name
+```
+
+```bash
 fj "explain this repo"
-```
-
-```bash
-fj explain this repo
 fj -f "and now add tests"    # continue the latest thread in this project
-fjf "what did we decide?"    # shortcut for fj -f
-fj -l                        # list recent threads
-```
-
-`-f` is scoped to your current project, so work in other checkouts never hijacks your thread.
-
-On an interactive terminal, `fj` shows a live dashboard whose title is the liveness status (badge plus step X/N, elapsed, tokens and last updated), followed by the current action with any narration/answer preview appended on the same line, then an activity history (tool calls plus the agent's intermediate reasoning between them). Piped or redirected output stays plain text with no progress content. Display is tunable via `NO_COLOR`, `FJ_FORCE_COLOR`, `FJ_PROGRESS_WIDTH` and `FJ_SNAPSHOT`.
-
-Shell completion predicts full queries, not just flags:
-
-```bash
-eval "$(fj completion zsh)"   # or: fj completion bash
 ```
 
 Something off? Run `fj doctor` (add `--deep` or `--live-llm` for a full check).
@@ -57,6 +48,8 @@ Something off? Run `fj doctor` (add `--deep` or `--live-llm` for a full check).
 ---
 
 ## Server
+
+Server mode is used to integrate with AI-native apps.
 
 ```bash
 pip install 'flowjet[server]'   # adds the HTTP stack
@@ -82,7 +75,7 @@ Walkthroughs for the OpenAI SDK, raw HTTP, and ACP: [examples/README.md](example
 
 ---
 
-## Configuration
+## File Configuration (Optional)
 
 Both the CLI and server read `nano.yml` — the CLI from `$FLOWJET_HOME/config/nano.yml` (default `~/.flowjet/config/nano.yml`), the server from `/flowjet/config/nano.yml`. `fj setup` writes one for you; for server deployments, mount your own. The shipped profile is [`deploy/nano.yml`](deploy/nano.yml) (sandbox-enabled, SQLite): both Dockerfiles bake it into the image and `make helm-up` mounts the same file. A minimal example:
 
@@ -101,11 +94,7 @@ router_profiles:
       default: "default:llama3.2"
 
 active_router_profile: default
-```
 
-Skills and MCP servers go in the same file:
-
-```yaml
 skills:
   - ~/.flowjet/skills/my-reviewer
 
